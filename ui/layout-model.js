@@ -1,0 +1,71 @@
+// Version 2 layouts: ordered, repeatable component records, plus visual settings.
+// A record may carry component-specific configuration or original LSL XML.
+// Unknown records are preserved on import/save, never treated as executable code.
+export const COMPONENTS = Object.freeze([
+  ["title","Title"],["splits","Splits"],["timer","Timer"],["previous","Previous Segment"],
+  ["sum","Sum of Best"],["separator","Separator"],["blank","Blank Space"],
+]);
+const known=new Map(COMPONENTS);
+const legacyOrder=["title","splits","timer","previous","sum"];
+export const DEFAULTS=Object.freeze({
+  base:"#202020",row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:"#eeeeee",
+  ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:30,attempts:true,alwaysOnTop:false,
+});
+export function componentLabel(c){return known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
+export function supported(c){return known.has(c.kind);}
+export function defaultComponents(){return legacyOrder.map(kind=>({kind}));}
+export function normalizeLayout(s={}){
+  const out={...DEFAULTS,version:2,direction:"vertical"};
+  for(const k of Object.keys(DEFAULTS)){
+    const v=s?.[k];
+    if(typeof DEFAULTS[k]==="boolean"&&typeof v==="boolean")out[k]=v;
+    else if(typeof DEFAULTS[k]==="string"&&typeof v==="string"&&/^#[0-9a-f]{6}$/i.test(v))out[k]=v;
+    else if(typeof DEFAULTS[k]==="number"&&Number.isFinite(v))out[k]=Math.min(k==="timerSize"?120:60,Math.max(k==="timerSize"?24:20,v));
+  }
+  if(Array.isArray(s?.components)){
+    const entries=s.components.slice(0,128).filter(c=>c&&typeof c==="object"&&!Array.isArray(c)&&typeof c.kind==="string"&&c.kind.length>0);
+    out.components=entries.length?entries.map(c=>({...c})): [{kind:"timer"}];
+  }else{
+    // Migrate the existing checkbox-based layouts without re-enabling hidden components.
+    out.components=legacyOrder.filter(k=>s?.[k]!==false).map(kind=>({kind}));
+    if(!out.components.length)out.components=[{kind:"timer"}];
+  }
+  if(s?.legacy&&typeof s.legacy==="object"&&!Array.isArray(s.legacy))out.legacy=s.legacy;
+  return out;
+}
+export function visibleComponents(layout,hasRun){
+  if(!hasRun)return [{kind:"timer"}];
+  const entries=layout.components.filter(supported);
+  // Keep a usable timer if an imported layout contains only unsupported plugins.
+  return entries.length?entries:[{kind:"timer"}];
+}
+export function moveComponent(list,index,to){
+  if(index<0||index>=list.length||to<0||to>=list.length||index===to)return [...list];
+  const copy=[...list];const [item]=copy.splice(index,1);copy.splice(to,0,item);return copy;
+}
+const dlls=new Map([
+ ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","splits"],
+ ["livesplit.timer.dll","timer"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],
+ ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
+]);
+// Browser-only importer, matching the native importer. The original XML,
+// including unknown settings, is preserved for future support.
+export function parseLegacyLayout(source){
+  const doc=new DOMParser().parseFromString(source,"application/xml");
+  const root=doc.documentElement;
+  if(doc.querySelector("parsererror")||root.localName!=="Layout")throw Error("Not a valid LiveSplit layout (.lsl).");
+  const child=(node,name)=>[...node.children].find(n=>n.localName===name);
+  const list=child(root,"Components");
+  const nodes=list?[...list.children].filter(n=>n.localName==="Component"):[];
+  if(!nodes.length||nodes.length>128)throw Error("Invalid number of layout components.");
+  const serializer=new XMLSerializer();
+  const components=nodes.map(node=>{
+    const path=child(node,"Path"),legacyPath=path?.textContent.trim()??null;
+    const file=legacyPath?.split(/[\\/]/).at(-1)??"";
+    const kind=path?dlls.get(file.toLowerCase())??"unsupported":"unsupported";
+    return {kind,...(kind==="unsupported"?{name:file||"Unknown component"}:{}),
+      ...(legacyPath!==null?{legacyPath}:{}),legacyXml:serializer.serializeToString(node)};
+  });
+  const global=child(root,"Settings");
+  return {version:2,direction:"vertical",components,legacy:{format:"lsl",mode:child(root,"Mode")?.textContent||"Vertical",settingsXml:global?serializer.serializeToString(global):null,source}};
+}

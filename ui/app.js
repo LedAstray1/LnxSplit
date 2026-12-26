@@ -1,23 +1,27 @@
 import {PreviewEngine,timeParts,formatTime,delta,parseTime} from "./preview-engine.js";
-import {RUN_SIZE,splitRows,compactParts,componentsFor} from "./window-model.js";
+import {RUN_SIZE,splitRows,compactParts} from "./window-model.js";
+import {COMPONENTS,componentLabel,normalizeLayout,visibleComponents,moveComponent,supported,parseLegacyLayout} from "./layout-model.js";
 const $=id=>document.getElementById(id);
 const native=!!window.__TAURI__;
 const invoke=native?window.__TAURI__.core.invoke:null;
 const win=native?window.__TAURI__.window.getCurrentWindow():null;
 const preview=native?null:new PreviewEngine();
-const defaults={base:"#202020",row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:"#eeeeee",ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:30,title:true,splits:true,timer:true,previous:true,sum:true,attempts:true,alwaysOnTop:false};
-let revision=0;let settings={...defaults},view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},lastRows="",lastIndex=null,noticeTimer,nativeEditorOpen=false;
-function validatedSettings(s){const out={...defaults};for(const k of Object.keys(defaults)){const v=s?.[k];if(typeof defaults[k]==="boolean"&&typeof v==="boolean")out[k]=v;else if(typeof defaults[k]==="string"&&typeof v==="string"&&/^#[0-9a-f]{6}$/i.test(v))out[k]=v;else if(typeof defaults[k]==="number"&&Number.isFinite(v))out[k]=Math.min(k==="timerSize"?120:60,Math.max(k==="timerSize"?24:20,v));}return out;}
-try{settings=validatedSettings(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
+let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},lastRows="",lastIndex=null,noticeTimer,nativeEditorOpen=false;
+let mounted=[],mountKey="";
+try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
 function applyVisibility(){
- const hasRun=!!view?.hasRun, visibility=componentsFor(settings,hasRun);
+ const hasRun=!!view?.hasRun,entries=visibleComponents(settings,hasRun);
+ const key=JSON.stringify([hasRun,entries.map(c=>c.kind)]);
  $("timer-window").classList.toggle("empty",!hasRun);
- document.querySelectorAll("[data-component]").forEach(el=>el.hidden=!visibility[el.dataset.component]);
- $("information").hidden=!visibility.previous&&!visibility.sum;
- $("attempts").hidden=!settings.attempts;
+ if(key!==mountKey){
+   mountKey=key;
+   mounted=entries.map(c=>({kind:c.kind,el:$("component-"+c.kind).content.firstElementChild.cloneNode(true)}));
+   $("timer-window").replaceChildren(...mounted.map(m=>m.el));lastRows="";lastIndex=null;
+ }
+ for(const {kind,el} of mounted)if(kind==="title")el.querySelector(".lc-attempts").hidden=!settings.attempts;
 }
-function applyLayout(){for(const k of ["base","row","alternate","active","text","ahead","behind"])document.documentElement.style.setProperty("--"+k,settings[k]);document.documentElement.style.setProperty("--timer-size",settings.timerSize+"px");document.documentElement.style.setProperty("--row-size",settings.rowSize+"px");applyVisibility();try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch{}}
+function applyLayout(){for(const k of ["base","row","alternate","active","text","ahead","behind"])document.documentElement.style.setProperty("--"+k,settings[k]);document.documentElement.style.setProperty("--timer-size",settings.timerSize+"px");document.documentElement.style.setProperty("--row-size",settings.rowSize+"px");applyVisibility();if(view)render(view);try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch{}}
 function logicalSize(size){const LogicalSize=window.__TAURI__.dpi?.LogicalSize??window.__TAURI__.window.LogicalSize;return new LogicalSize(size.width,size.height);}
 function resizeWindow(size){if(!native)return Promise.resolve();return win.setSize(logicalSize(size));}
 async function expandForRun(){if(!native)return;try{await win.setMinSize(logicalSize({width:220,height:180}));}catch(e){notify(e);}await resizeWindow(RUN_SIZE);}
@@ -32,29 +36,32 @@ function render(v){
  if(!v)return;
  const wasEmpty=!view?.hasRun;view=v;
  if(wasEmpty!==!v.hasRun){applyVisibility();if(v.hasRun)expandForRun().catch(notify);}
- $("game").textContent=v.game||"Untitled run";$("category").textContent=v.category;$("attempts").textContent=v.attempts;
  const [a,b]=v.hasRun?timeParts(v.time):compactParts(timeParts(v.time));
- $("clock-main").textContent=a;$("clock-fraction").textContent=b;$("clock").classList.toggle("paused",v.phase==="Paused");$("clock").classList.toggle("running",v.phase==="Running");
  const last=v.rows.slice(0,v.index??0).findLast(r=>r.actual!=null&&r.target!=null);
- const timerDelta=last?last.actual-last.target:null;color($("clock"),v.phase==="Paused"?null:timerDelta);
- const rowKey=JSON.stringify([v.rows,v.index,v.phase,v.hasRun]);
- if(lastRows!==rowKey){
-   lastRows=rowKey;const scroll=$("split-scroll"),top=scroll.scrollTop;
-   const {scrollable,pinned}=splitRows(v.hasRun?v.rows:[]);const fragment=document.createDocumentFragment();
-   scrollable.forEach((r,i)=>fragment.append(createSplitRow(r,i,v)));
-   scroll.replaceChildren(fragment);
-   $("last-split").replaceChildren(...(pinned?[createSplitRow(pinned,scrollable.length,v)]:[]));
-   scroll.scrollTop=top;
-   if(v.index!==lastIndex){
-     if(v.index===null)scroll.scrollTop=0;
-     else if(v.index>=scrollable.length)scroll.scrollTop=scroll.scrollHeight;
-     else {const current=scroll.querySelector(".current");if(current){const box=current.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();if(box.top<viewport.top)scroll.scrollTop-=viewport.top-box.top;else if(box.bottom>viewport.bottom)scroll.scrollTop+=box.bottom-viewport.bottom;}}
-     lastIndex=v.index;
-   }
- }
+ const timerDelta=last?last.actual-last.target:null;
+ const rowKey=JSON.stringify([v.rows,v.index,v.phase,v.hasRun]),rowsChanged=lastRows!==rowKey;
  const completed=(v.index??0)-1;let previous=null;if(completed>=0&&v.rows[completed]?.actual!=null&&v.rows[completed]?.target!=null){const current=v.rows[completed];let prev=completed-1;while(prev>=0&&(v.rows[prev].actual==null||v.rows[prev].target==null))prev--;previous=current.actual-current.target-(prev>=0?v.rows[prev].actual-v.rows[prev].target:0);}
- $("previous").textContent=delta(previous);color($("previous"),previous);
- $("sum").textContent=formatTime(v.rows.every(r=>r.best!=null)?v.rows.reduce((a,r)=>a+r.best,0):null);
+ const sum=formatTime(v.rows.every(r=>r.best!=null)?v.rows.reduce((a,r)=>a+r.best,0):null);
+ for(const {kind,el} of mounted){
+   const q=selector=>el.querySelector(selector);
+   if(kind==="title"){q(".lc-game").textContent=v.game||"Untitled run";q(".lc-category").textContent=v.category;q(".lc-attempts").textContent=v.attempts;}
+   else if(kind==="timer"){q(".lc-clock-main").textContent=a;q(".lc-clock-fraction").textContent=b;el.classList.toggle("paused",v.phase==="Paused");el.classList.toggle("running",v.phase==="Running");color(el,v.phase==="Paused"?null:timerDelta);}
+   else if(kind==="splits"&&rowsChanged){
+     const scroll=q(".lc-split-scroll"),top=scroll.scrollTop;
+     const {scrollable,pinned}=splitRows(v.hasRun?v.rows:[]);const fragment=document.createDocumentFragment();
+     scrollable.forEach((r,i)=>fragment.append(createSplitRow(r,i,v)));
+     scroll.replaceChildren(fragment);
+     q(".lc-last-split").replaceChildren(...(pinned?[createSplitRow(pinned,scrollable.length,v)]:[]));
+     scroll.scrollTop=top;
+     if(v.index!==lastIndex){
+       if(v.index===null)scroll.scrollTop=0;
+       else if(v.index>=scrollable.length)scroll.scrollTop=scroll.scrollHeight;
+       else {const current=scroll.querySelector(".current");if(current){const box=current.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();if(box.top<viewport.top)scroll.scrollTop-=viewport.top-box.top;else if(box.bottom>viewport.bottom)scroll.scrollTop+=box.bottom-viewport.bottom;}}
+     }
+   }else if(kind==="previous"){q(".lc-value").textContent=delta(previous);color(q(".lc-value"),previous);}
+   else if(kind==="sum")q(".lc-value").textContent=sum;
+ }
+ if(rowsChanged){lastRows=rowKey;lastIndex=v.index;}
 }
 async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.state();case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
 async function perform(fn,params={}){if(busy)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
@@ -168,17 +175,46 @@ async function openSplits(){if(native){await perform("open_splits");}else{$("fil
 $("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
 async function editLayout(){
  if(native){
-   const fields=[];
-   for(const [k,label] of [["title","Title"],["attempts","Attempt count"],["splits","Splits"],["timer","Timer"],["previous","Previous Segment"],["sum","Sum of Best"]])fields.push(formField(k,label,"check",settings[k],{default:defaults[k]}));
-   for(const [k,label] of [["base","Background"],["row","Split rows"],["alternate","Alternate rows"],["active","Current split"],["text","Text"],["ahead","Ahead"],["behind","Behind"]])fields.push(formField(k,label,"color",settings[k],{default:defaults[k]}));
-   for(const [k,label] of [["timerSize","Timer size (px)"],["rowSize","Split height (px)"]])fields.push(formField(k,label,"number",settings[k],{default:defaults[k],min:k==="timerSize"?24:20,max:k==="timerSize"?120:60}));
-   const result=await nativeForm("Edit Layout",fields,true);
-   if(result){settings=validatedSettings({...settings,...result});applyLayout();}
+   if(nativeEditorOpen)return;
+   nativeEditorOpen=true;
+   try{const result=await invoke("open_layout_editor",{components:settings.components});if(result){settings=normalizeLayout({...settings,components:result});applyLayout();}}
+   finally{nativeEditorOpen=false;}
    return;
  }
- const controls={},els=[];for(const [k,label] of [["title","Title"],["attempts","Attempt count"],["splits","Splits"],["timer","Timer"],["previous","Previous Segment"],["sum","Sum of Best"]]){const [l,i]=check(label,settings[k]);controls[k]=i;els.push(l);}for(const [k,label] of [["base","Background"],["row","Split rows"],["alternate","Alternate rows"],["active","Current split"],["text","Text"],["ahead","Ahead"],["behind","Behind"]]){const i=input("color",settings[k]);controls[k]=i;els.push(field(label,i));}for(const [k,label] of [["timerSize","Timer size (px)"],["rowSize","Split height (px)"]]){const i=input("number",settings[k]);i.min=k==="timerSize"?24:20;i.max=k==="timerSize"?120:60;i.required=true;controls[k]=i;els.push(field(label,i));}const reset=document.createElement("button");reset.type="button";reset.className="plain";reset.textContent="Restore defaults";reset.onclick=()=>{for(const k in controls){if(controls[k].type==="checkbox")controls[k].checked=defaults[k];else controls[k].value=defaults[k];}};els.push(reset);dialog("Edit Layout",els,()=>{const s={...settings};for(const k in controls)s[k]=controls[k].type==="checkbox"?controls[k].checked:controls[k].type==="number"?Number(controls[k].value):controls[k].value;settings=validatedSettings(s);applyLayout();return true;});}
+ let draft=settings.components.map(c=>({...c})),selected=0,dragged=null;
+ const grid=document.createElement("div");grid.className="layout-edit-grid";
+ const toolbar=document.createElement("div");toolbar.className="layout-edit-tools";
+ const list=document.createElement("div");list.className="layout-edit-list";list.setAttribute("role","listbox");
+ function button(text,title,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.title=title;b.setAttribute("aria-label",title);b.onclick=fn;return b;}
+ const picker=document.createElement("select");picker.hidden=true;picker.append(new Option("Add component…",""),...COMPONENTS.map(([kind,label])=>new Option(label,kind)));
+ const add=button("+","Add component",()=>{picker.hidden=!picker.hidden;if(!picker.hidden)picker.focus();});
+ const remove=button("−","Remove component",()=>{if(draft.length>1){draft.splice(selected,1);selected=Math.min(selected,draft.length-1);draw();}});
+ const move=to=>{draft=moveComponent(draft,selected,to);selected=to;draw();};
+ const up=button("↑","Move up",()=>move(selected-1)),down=button("↓","Move down",()=>move(selected+1));
+ picker.onchange=()=>{if(picker.value&&draft.length<128){draft.splice(++selected,0,{kind:picker.value});draw();}picker.value="";picker.hidden=true;};
+ toolbar.append(add,picker,remove,up,down);grid.append(toolbar,list);
+ function draw(){
+   list.replaceChildren(...draft.map((c,i)=>{
+     const row=button(componentLabel(c),componentLabel(c),()=>{selected=i;draw();});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;
+     row.ondragstart=e=>{dragged=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",String(i));};
+     row.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect="move";};
+     row.ondrop=e=>{e.preventDefault();if(dragged!==null){selected=dragged;move(i);dragged=null;}};
+     row.ondragend=()=>{dragged=null;};return row;
+   }));
+   remove.disabled=draft.length<=1;up.disabled=selected<=0;down.disabled=selected>=draft.length-1;add.disabled=draft.length>=128;
+ }
+ const footer=document.createElement("div");footer.className="layout-edit-footer";
+ for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>{});b.disabled=true;footer.append(b);}
+ for(const label of ["Horizontal","Vertical"]){const l=document.createElement("label"),r=input("radio",label);r.name="layout-direction";r.checked=label==="Vertical";r.disabled=label==="Horizontal";l.append(r,label);footer.append(l);}
+ draw();dialog("Layout Editor",[grid,footer],()=>{settings=normalizeLayout({...settings,components:draft});applyLayout();return true;});
+}
 async function saveLayout(){if(native){if(await invoke("save_layout",{json:JSON.stringify(settings,null,2)}))notify("Layout saved");return;}const blob=new Blob([JSON.stringify(settings,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="layout.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-function importLayout(json){const parsed=JSON.parse(json);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");settings=validatedSettings({...parsed,alwaysOnTop:settings.alwaysOnTop});applyLayout();}
+function importLayout(json){
+ const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
+ if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
+ settings=normalizeLayout({...parsed,alwaysOnTop:settings.alwaysOnTop});applyLayout();
+ if(parsed.legacy?.format==="lsl"){const n=settings.components.filter(c=>!supported(c)).length;notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));}
+}
 async function openLayout(){if(native){const json=await invoke("open_layout");if(json!=null)importLayout(json);}else $("layout-file").click();}
 $("layout-file").onchange=async()=>{try{const f=$("layout-file").files[0];if(f){importLayout(await f.text());}}catch(e){notify(e);}finally{$("layout-file").value="";}};
 async function toggleTop(){if(!native)return;await win.setAlwaysOnTop(!settings.alwaysOnTop);settings.alwaysOnTop=!settings.alwaysOnTop;applyLayout();await invoke("native_menu_top",{enabled:settings.alwaysOnTop});}

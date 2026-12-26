@@ -1,5 +1,6 @@
 mod native_ui;
 mod splits_editor;
+mod layout_editor;
 mod catalog;
 mod catalog_ui;
 mod autosplitter;
@@ -206,8 +207,14 @@ fn global_hotkeys(app: tauri::AppHandle, engine: State<'_, Shared>, enabled: boo
 }
 #[tauri::command]
 async fn open_layout() -> Result<Option<String>, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layout", &["json"]).pick_file().await else { return Ok(None); };
-    std::fs::read_to_string(file.path()).map(Some).map_err(|e| e.to_string())
+    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layouts", &["lsl", "json"]).pick_file().await else { return Ok(None); };
+    if std::fs::metadata(file.path()).map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024 {
+        return Err("Layout file exceeds 8 MiB.".into());
+    }
+    let text = std::fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with('<') { layout_editor::import_lsl(text).map(Some) }
+    else { Ok(Some(text.to_owned())) }
 }
 #[tauri::command]
 async fn save_layout(json: String) -> Result<bool, String> {
@@ -236,7 +243,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }

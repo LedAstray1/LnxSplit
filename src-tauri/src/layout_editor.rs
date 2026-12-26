@@ -1,0 +1,331 @@
+// Native GTK layout editor, using an ordered document rather than visibility flags.
+// A legacy component's XML is retained even when its renderer is not implemented.
+use gtk::{glib, prelude::*};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{cell::RefCell, rc::Rc};
+use tauri::{AppHandle, Manager};
+
+const MAX_COMPONENTS: usize = 128;
+const AVAILABLE: &[(&str, &str)] = &[
+    ("title", "Title"),
+    ("splits", "Splits"),
+    ("timer", "Timer"),
+    ("previous", "Previous Segment"),
+    ("sum", "Sum of Best"),
+    ("separator", "Separator"),
+    ("blank", "Blank Space"),
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutComponent {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_xml: Option<String>,
+    // Future component-specific configuration. Do not drop unknown fields
+    // when reordering or editing a saved layout.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+impl LayoutComponent {
+    fn new(kind: &str) -> Self {
+        Self { kind: kind.into(), name: None, legacy_path: None, legacy_xml: None, extra: Default::default() }
+    }
+    fn label(&self) -> String {
+        if let Some((_, name)) = AVAILABLE.iter().find(|&&(kind, _)| kind == self.kind.as_str()) {
+            name.to_string()
+        } else {
+            format!("{} (not supported yet)", self.name.as_deref().unwrap_or(&self.kind))
+        }
+    }
+}
+
+fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    match file.as_str() {
+        "livesplit.title.dll" => ("title", None),
+        "livesplit.splits.dll" | "livesplit.subsplits.dll" => ("splits", None),
+        "livesplit.timer.dll" => ("timer", None),
+        "livesplit.previoussegment.dll" => ("previous", None),
+        "livesplit.sumofbest.dll" => ("sum", None),
+        "" | "livesplit.separator.dll" => ("separator", None),
+        "livesplit.blankspace.dll" => ("blank", None),
+        "livesplit.graph.dll" => ("unsupported", Some("Graph")),
+        "livesplit.detailedtimer.dll" => ("unsupported", Some("Detailed Timer")),
+        "livesplit.currentcomparison.dll" => ("unsupported", Some("Current Comparison")),
+        "livesplit.delta.dll" => ("unsupported", Some("Delta")),
+        "livesplit.possibletimesave.dll" => ("unsupported", Some("Possible Time Save")),
+        "livesplit.runprediction.dll" => ("unsupported", Some("Current Pace")),
+        "livesplit.text.dll" => ("unsupported", Some("Text")),
+        "livesplit.totalplaytime.dll" => ("unsupported", Some("Total Playtime")),
+        "pbchance.dll" => ("unsupported", Some("PB Chance")),
+        _ => ("unsupported", None),
+    }
+}
+
+// Parse the original .lsl structure, using the same DLL mapping as the
+// livesplit-core legacy parser. Unlike that parser, retain unrecognized entries
+// and the complete XML so later component/layout settings can be imported.
+pub fn import_lsl(source: &str) -> Result<String, String> {
+    let source = source.trim_start_matches('\u{feff}');
+    let doc = roxmltree::Document::parse(source).map_err(|e| format!("Invalid LSL: {e}"))?;
+    let root = doc.root_element();
+    if !root.has_tag_name("Layout") { return Err("Not a LiveSplit layout (.lsl).".into()); }
+    let components = root.children().find(|n| n.has_tag_name("Components")).ok_or("The layout has no Components element.")?;
+    let mut result = Vec::new();
+    for node in components.children().filter(|n| n.has_tag_name("Component")) {
+        if result.len() >= MAX_COMPONENTS { return Err("Layout exceeds 128 components.".into()); }
+        // A present but empty Path is LiveSplit's separator. A missing Path is
+        // not a separator; preserve the unknown component instead.
+        let path = node.children().find(|n| n.has_tag_name("Path"));
+        let path_text = path.and_then(|n| n.text()).unwrap_or("").trim();
+        let (kind, label) = if path.is_some() { legacy_kind(path_text) } else { ("unsupported", None) };
+        let mut component = LayoutComponent::new(kind);
+        if kind == "unsupported" {
+            component.name = Some(label.map(str::to_owned).unwrap_or_else(|| {
+                if path_text.is_empty() { "Unknown component".into() }
+                else { path_text.rsplit(['/', '\\']).next().unwrap_or(path_text).into() }
+            }));
+        }
+        component.legacy_path = path.map(|_| path_text.to_owned());
+        component.legacy_xml = Some(source[node.range()].to_owned());
+        result.push(component);
+    }
+    if result.is_empty() { return Err("The layout contains no components.".into()); }
+    let mode = root.children().find(|n| n.has_tag_name("Mode")).and_then(|n| n.text()).unwrap_or("Vertical");
+    let settings = root.children().find(|n| n.has_tag_name("Settings")).map(|n| source[n.range()].to_owned());
+    serde_json::to_string(&json!({
+        "version": 2,
+        "components": result,
+        "legacy": { "format": "lsl", "mode": mode, "settingsXml": settings,
+            "source": source },
+        "direction": "vertical"
+    })).map_err(|e| e.to_string())
+}
+
+fn selected(tree: &gtk::TreeView) -> Option<i32> {
+    let (model, iter) = tree.selection().selected()?;
+    model.path(&iter)?.indices().first().copied()
+}
+fn select(tree: &gtk::TreeView, index: i32) {
+    if index < 0 { return; }
+    let path = gtk::TreePath::from_indicesv(&[index]);
+    tree.selection().select_path(&path);
+    tree.scroll_to_cell(Some(&path), None::<&gtk::TreeViewColumn>, false, 0.0, 0.0);
+}
+fn append(store: &gtk::ListStore, at: i32, component: &LayoutComponent) {
+    let iter = store.insert(at);
+    store.set_value(&iter, 0, &component.label().to_value());
+    store.set_value(&iter, 1, &serde_json::to_string(component).unwrap_or_default().to_value());
+}
+fn read_store(store: &gtk::ListStore) -> Result<Vec<LayoutComponent>, String> {
+    let mut entries = Vec::new();
+    for i in 0..store.iter_n_children(None) {
+        let iter = store.iter_nth_child(None, i).ok_or("Invalid layout row.")?;
+        let data = store.value(&iter, 1).get::<String>().map_err(|e| e.to_string())?;
+        entries.push(serde_json::from_str(&data).map_err(|e| e.to_string())?);
+    }
+    Ok(entries)
+}
+fn sync_buttons(tree: &gtk::TreeView, store: &gtk::ListStore, add: &gtk::MenuButton, remove: &gtk::Button, up: &gtk::Button, down: &gtk::Button) {
+    let count = store.iter_n_children(None);
+    let row = selected(tree);
+    add.set_sensitive(count < MAX_COMPONENTS as i32);
+    remove.set_sensitive(row.is_some() && count > 1);
+    up.set_sensitive(row.map(|i| i > 0).unwrap_or(false));
+    down.set_sensitive(row.map(|i| i + 1 < count).unwrap_or(false));
+}
+fn move_row(tree: &gtk::TreeView, store: &gtk::ListStore, step: i32) {
+    let Some(row) = selected(tree) else { return; };
+    let next = row + step;
+    if next < 0 || next >= store.iter_n_children(None) { return; }
+    if let (Some(a), Some(b)) = (store.iter_nth_child(None, row), store.iter_nth_child(None, next)) {
+        store.swap(&a, &b);
+        select(tree, next);
+    }
+}
+fn small_button(label: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.set_tooltip_text(Some(tooltip));
+    button.set_size_request(36, 36);
+    button
+}
+
+fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, send: futures_channel::oneshot::Sender<Option<Vec<LayoutComponent>>>) {
+    let dialog = gtk::Dialog::builder().title("Layout Editor").transient_for(parent).modal(true)
+        .destroy_with_parent(true).default_width(550).default_height(350).resizable(true).build();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_border_width(12);
+    dialog.content_area().pack_start(&body, true, true, 0);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.set_vexpand(true);
+    body.pack_start(&row, true, true, 0);
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    tools.set_valign(gtk::Align::Start);
+    row.pack_start(&tools, false, false, 0);
+
+    let add = gtk::MenuButton::new();
+    add.set_label("+");
+    add.set_tooltip_text(Some("Add component"));
+    add.set_size_request(36, 36);
+    let remove = small_button("−", "Remove component");
+    let up = small_button("↑", "Move up");
+    let down = small_button("↓", "Move down");
+    tools.pack_start(&add, false, false, 0);
+    for button in [&remove, &up, &down] { tools.pack_start(button, false, false, 0); }
+
+    let store = gtk::ListStore::new(&[String::static_type(), String::static_type()]);
+    for (i, component) in entries.iter().enumerate() { append(&store, i as i32, component); }
+    let tree = gtk::TreeView::with_model(&store);
+    tree.set_headers_visible(false);
+    tree.set_enable_search(false);
+    tree.set_reorderable(true); // GTK ListStore DnD, moving entire rows (including XML/settings).
+    tree.selection().set_mode(gtk::SelectionMode::Single);
+    let text = gtk::CellRendererText::new();
+    text.set_xpad(8); text.set_ypad(4);
+    let column = gtk::TreeViewColumn::new();
+    gtk::prelude::TreeViewColumnExt::pack_start(&column, &text, true);
+    gtk::prelude::TreeViewColumnExt::add_attribute(&column, &text, "text", 0);
+    tree.append_column(&column);
+    let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_shadow_type(gtk::ShadowType::In);
+    scroll.set_hexpand(true); scroll.set_vexpand(true); scroll.add(&tree);
+    row.pack_start(&scroll, true, true, 0);
+
+    // Only offered components are currently renderable. The plus menu is native GTK.
+    let menu = gtk::Menu::new();
+    for &(kind, name) in AVAILABLE {
+        let item = gtk::MenuItem::with_label(name);
+        let t = tree.clone(); let s = store.clone();
+        item.connect_activate(move |_| {
+            if s.iter_n_children(None) >= MAX_COMPONENTS as i32 { return; }
+            let i = selected(&t).map(|i| i + 1).unwrap_or_else(|| s.iter_n_children(None));
+            append(&s, i, &LayoutComponent::new(kind));
+            select(&t, i);
+        });
+        menu.append(&item);
+    }
+    menu.show_all(); add.set_popup(Some(&menu));
+
+    // Use weak tree references in model signals to avoid widget/model cycles.
+    let update: Rc<dyn Fn()> = {
+        let t = tree.downgrade(); let s = store.downgrade();
+        let a = add.downgrade(); let r = remove.downgrade(); let u = up.downgrade(); let d = down.downgrade();
+        Rc::new(move || {
+            if let (Some(t), Some(s), Some(a), Some(r), Some(u), Some(d)) = (t.upgrade(), s.upgrade(), a.upgrade(), r.upgrade(), u.upgrade(), d.upgrade()) {
+                sync_buttons(&t, &s, &a, &r, &u, &d);
+            }
+        })
+    };
+    let update_selection = update.clone();
+    tree.selection().connect_changed(move |_| update_selection());
+    let update_insert = update.clone();
+    store.connect_row_inserted(move |_, _, _| update_insert());
+    let update_delete = update.clone();
+    store.connect_row_deleted(move |_, _| update_delete());
+    let update_drag = update.clone();
+    tree.connect_drag_end(move |_, _| update_drag());
+
+    let t = tree.clone(); let s = store.clone(); let u = update.clone();
+    remove.connect_clicked(move |_| {
+        if s.iter_n_children(None) <= 1 { return; }
+        if let Some(i) = selected(&t) {
+            if let Some(iter) = s.iter_nth_child(None, i) {
+                s.remove(&iter);
+                select(&t, i.min(s.iter_n_children(None) - 1));
+                u();
+            }
+        }
+    });
+    let t = tree.clone(); let s = store.clone(); let u = update.clone();
+    up.connect_clicked(move |_| { move_row(&t, &s, -1); u(); });
+    let t = tree.clone(); let s = store.clone(); let u = update.clone();
+    down.connect_clicked(move |_| { move_row(&t, &s, 1); u(); });
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let layout = gtk::Button::with_label("Layout");
+    let size = gtk::Button::with_label("Set Size");
+    let vertical = gtk::RadioButton::with_label("Vertical");
+    let horizontal = gtk::RadioButton::with_label_from_widget(&vertical, "Horizontal");
+    vertical.set_active(true);
+    layout.set_sensitive(false); size.set_sensitive(false); horizontal.set_sensitive(false);
+    footer.pack_start(&layout, false, false, 0);
+    footer.pack_start(&size, false, false, 0);
+    footer.pack_start(&horizontal, false, false, 0);
+    footer.pack_start(&vertical, false, false, 0);
+    let ok = gtk::Button::with_label("OK");
+    let cancel = gtk::Button::with_label("Cancel");
+    footer.pack_end(&cancel, false, false, 0);
+    footer.pack_end(&ok, false, false, 0);
+    body.pack_start(&footer, false, false, 0);
+    let d = dialog.downgrade(); ok.connect_clicked(move |_| { if let Some(d) = d.upgrade() { d.response(gtk::ResponseType::Ok); } });
+    let d = dialog.downgrade(); cancel.connect_clicked(move |_| { if let Some(d) = d.upgrade() { d.response(gtk::ResponseType::Cancel); } });
+
+    let sender = Rc::new(RefCell::new(Some(send)));
+    let response_sender = sender.clone();
+    dialog.connect_response(move |d, response| {
+        let result = if response == gtk::ResponseType::Ok {
+            match read_store(&store) {
+                Ok(entries) if !entries.is_empty() => Some(entries),
+                _ => return,
+            }
+        } else { None };
+        if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(result); }
+        d.hide();
+        let d = d.clone(); glib::idle_add_local_once(move || unsafe { d.destroy() });
+    });
+    dialog.connect_destroy(move |_| {
+        crate::native_ui::finish_modal_editor();
+        if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }
+    });
+    dialog.show_all();
+    select(&tree, 0);
+    update();
+    tree.grab_focus();
+}
+#[tauri::command]
+pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>) -> Result<Option<Vec<LayoutComponent>>, String> {
+    if components.is_empty() || components.len() > MAX_COMPONENTS { return Err("Choose between 1 and 128 layout components.".into()); }
+    let (send, receive) = futures_channel::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else { let _ = send.send(None); return; };
+        let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
+        if !crate::native_ui::begin_modal_editor() { let _ = send.send(None); return; }
+        make_editor(&parent, components, send);
+    }).map_err(|e| e.to_string())?;
+    receive.await.map_err(|_| "Layout Editor closed unexpectedly.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_import_preserves_order_duplicates_settings_and_unknown_entries() {
+        let xml = r#"<Layout version="1.8"><Mode>Horizontal</Mode><Settings><TextColor>FFFFFFFF</TextColor></Settings><Components>
+          <Component><Path>LiveSplit.Timer.dll</Path><Settings><TimerHeight>50</TimerHeight></Settings></Component>
+          <Component><Path>LiveSplit.Graph.dll</Path><Settings><Test>1</Test></Settings></Component>
+          <Component><Path></Path><Settings/></Component>
+          <Component><Path>LiveSplit.Timer.dll</Path><Settings><TimerHeight>70</TimerHeight></Settings></Component>
+          <Component><Path>ThirdParty.Example.dll</Path></Component>
+        </Components></Layout>"#;
+        let result: Value = serde_json::from_str(&import_lsl(xml).unwrap()).unwrap();
+        assert_eq!(result["components"][0]["kind"], "timer");
+        assert_eq!(result["components"][1]["kind"], "unsupported");
+        assert_eq!(result["components"][2]["kind"], "separator");
+        assert_eq!(result["components"][3]["kind"], "timer");
+        assert_eq!(result["components"][4]["legacyPath"], "ThirdParty.Example.dll");
+        assert!(result["components"][3]["legacyXml"].as_str().unwrap().contains("70"));
+        assert_eq!(result["legacy"]["mode"], "Horizontal");
+        assert_eq!(result["direction"], "vertical");
+        assert_eq!(result["legacy"]["source"], xml);
+        assert!(import_lsl("<Run/>").is_err());
+        assert!(import_lsl("<Layout><Components/></Layout>").is_err());
+    }
+}

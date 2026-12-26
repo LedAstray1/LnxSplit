@@ -1,21 +1,20 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LiveSplit-Linux</title><link rel="stylesheet" href="style.css"></head>
 <body>
-<main id="timer-window" class="empty" aria-label="Speedrun timer">
-  <header id="title" data-component="title" hidden><div id="game"></div><div id="category"></div><span id="attempts"></span></header>
-  <section id="splits" data-component="splits" aria-label="Splits" hidden><div id="split-scroll"></div><div id="last-split"></div></section>
-  <section id="clock" data-component="timer" aria-label="Elapsed time"><span id="clock-main">0</span><span id="clock-fraction">.00</span></section>
-  <footer id="information" hidden>
-    <div class="metric" data-component="previous"><span>Previous Segment</span><span id="previous">—</span></div>
-    <div class="metric" data-component="sum"><span>Sum of Best</span><span id="sum">—</span></div>
-  </footer>
-</main>
+<main id="timer-window" class="empty" aria-label="Speedrun timer"></main>
+<template id="component-title"><header class="lc-title" data-component="title"><div class="lc-game"></div><div class="lc-category"></div><span class="lc-attempts"></span></header></template>
+<template id="component-splits"><section class="lc-splits" data-component="splits" aria-label="Splits"><div class="lc-split-scroll"></div><div class="lc-last-split"></div></section></template>
+<template id="component-timer"><section class="lc-clock" data-component="timer" aria-label="Elapsed time"><span class="lc-clock-main">0</span><span class="lc-clock-fraction">.00</span></section></template>
+<template id="component-previous"><div class="lc-metric metric" data-component="previous"><span>Previous Segment</span><span class="lc-value">—</span></div></template>
+<template id="component-sum"><div class="lc-metric metric" data-component="sum"><span>Sum of Best</span><span class="lc-value">—</span></div></template>
+<template id="component-separator"><div class="lc-separator" data-component="separator" aria-hidden="true"></div></template>
+<template id="component-blank"><div class="lc-blank" data-component="blank" aria-hidden="true"></div></template>
 <div id="menu" role="menu" hidden></div>
 <div id="submenu" role="menu" hidden></div>
 <dialog id="editor"><form id="editor-form"><h2 id="editor-title"></h2><div id="editor-body"></div><div class="actions"><button type="button" id="cancel">Cancel</button><button type="submit" id="apply">OK</button></div></form></dialog>
 <div id="notice" role="status" hidden></div>
 <input id="file" type="file" accept=".lss,.xml" hidden>
-<input id="layout-file" type="file" accept=".json" hidden>
+<input id="layout-file" type="file" accept=".json,.lsl" hidden>
 <div class="resize top" data-edge="North"></div><div class="resize bottom" data-edge="South"></div><div class="resize left" data-edge="West"></div><div class="resize right" data-edge="East"></div>
 <div class="resize nw" data-edge="NorthWest"></div><div class="resize ne" data-edge="NorthEast"></div><div class="resize sw" data-edge="SouthWest"></div><div class="resize se" data-edge="SouthEast"></div>
 <script type="module" src="app.js"></script></body></html>
