@@ -28,6 +28,13 @@ fn close_menu() {
         if menu.attach_widget().is_some() { menu.detach(); }
     }
 }
+pub(crate) fn begin_modal_editor() -> bool {
+    close_menu();
+    FORM_OPEN.with(|f| !f.replace(true))
+}
+pub(crate) fn finish_modal_editor() {
+    FORM_OPEN.with(|f| f.set(false));
+}
 fn forget_menu(menu: &gtk::Menu) {
     ACTIVE_MENU.with(|slot| {
         let mut slot = slot.borrow_mut();

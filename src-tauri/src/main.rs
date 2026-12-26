@@ -1,4 +1,5 @@
 mod native_ui;
+mod splits_editor;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::Serialize;
 use std::{path::PathBuf, sync::Mutex};
@@ -8,6 +9,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 struct Engine {
     timer: Timer,
     has_run: bool,
+    editing: bool,
     path: Option<PathBuf>,
     shortcuts: Vec<(Shortcut, String)>,
 }
@@ -85,6 +87,7 @@ fn state(engine: State<'_, Shared>) -> Result<View, String> {
 #[tauri::command]
 fn action(engine: State<'_, Shared>, name: String) -> Result<View, String> {
     let mut e = engine.lock().map_err(|e| e.to_string())?;
+    if e.editing { return Err("Close the splits editor before controlling the timer.".into()); }
     act(&mut e.timer, &name)?;
     Ok(view(&e))
 }
@@ -95,6 +98,7 @@ fn compare(engine: State<'_, Shared>, name: String) -> Result<View, String> {
     Ok(view(&e))
 }
 fn safe_to_replace(e: &Engine) -> Result<(), String> {
+    if e.editing { return Err("The splits editor is already open.".into()); }
     if e.timer.current_phase() != TimerPhase::NotRunning {
         Err("Reset the current attempt before changing splits.".into())
     } else { Ok(()) }
@@ -206,12 +210,13 @@ fn main() {
     let mut run = Run::new();
     run.set_game_name("New Run");
     run.push_segment(Segment::new("Finish"));
-    let engine = Mutex::new(Engine { timer: Timer::new(run).expect("valid initial run"), has_run: false, path: None, shortcuts: Vec::new() });
+    let engine = Mutex::new(Engine { timer: Timer::new(run).expect("valid initial run"), has_run: false, editing: false, path: None, shortcuts: Vec::new() });
     let mut builder = tauri::Builder::default().manage(engine);
     if !is_wayland() {
         builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
             if event.state() == ShortcutState::Pressed {
                 if let Ok(mut e) = app.state::<Shared>().lock() {
+                    if e.editing { return; }
                     if let Some(name) = e.shortcuts.iter().find(|(s, _)| s == shortcut).map(|(_, name)| name.clone()) {
                         let _ = act(&mut e.timer, &name);
                     }
@@ -219,7 +224,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }

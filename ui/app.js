@@ -155,12 +155,10 @@ const note=label=>formField("",label,"note",null);
 async function editRun(fresh){
  const title="Edit Splits";
  if(native){
-   const result=await nativeForm(title,[
-      formField("game","Game","text",fresh?"":view.game),formField("category","Category","text",fresh?"":view.category),
-      formField("names","Splits — one per line","multiline",fresh?"Finish":view.rows.map(r=>r.name).join("\n")),
-      ...(!fresh?[formField("replace","Replace route and start with empty history","check",false),note("Renaming keeps history. Only select Replace route if you want a new route; save your old splits first.")]:[])
-   ]);
-   if(result)await perform(fresh||result.replace?"new_run":"edit_splits",{game:result.game,category:result.category,names:result.names.split(/\r?\n/).map(n=>n.trim()).filter(Boolean)});
+   if(nativeEditorOpen)return;
+   nativeEditorOpen=true;
+   try{await perform("open_splits_editor");}
+   finally{nativeEditorOpen=false;}
    return;
  }
  const game=input("text",fresh?"":view.game),category=input("text",fresh?"":view.category);const names=document.createElement("textarea");names.value=fresh?"Finish":view.rows.map(r=>r.name).join("\n");names.required=true;const [replaceLabel,replace]=check("Replace route and start with empty history",false);
