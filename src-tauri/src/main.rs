@@ -1,8 +1,12 @@
 mod native_ui;
 mod splits_editor;
+mod catalog;
+mod catalog_ui;
+mod autosplitter;
+mod autosplitter_ui;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::Serialize;
-use std::{path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::{Arc, Mutex}};
 use tauri::{Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -13,7 +17,7 @@ struct Engine {
     path: Option<PathBuf>,
     shortcuts: Vec<(Shortcut, String)>,
 }
-type Shared = Mutex<Engine>;
+type Shared = Arc<Mutex<Engine>>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +115,9 @@ fn load_splits(engine: State<'_, Shared>, xml: String) -> Result<View, String> {
     e.timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
     e.has_run = true;
     e.path = None;
-    Ok(view(&e))
+    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    autosplitter::restore(engine.inner().clone(),game);
+    Ok(result)
 }
 #[tauri::command]
 async fn open_splits(engine: State<'_, Shared>) -> Result<Option<View>, String> {
@@ -124,7 +130,9 @@ async fn open_splits(engine: State<'_, Shared>) -> Result<Option<View>, String> 
     e.timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
     e.has_run = true;
     e.path = Some(path);
-    Ok(Some(view(&e)))
+    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    autosplitter::restore(engine.inner().clone(),game);
+    Ok(Some(result))
 }
 #[tauri::command]
 async fn save_splits(engine: State<'_, Shared>, save_as: bool) -> Result<Option<View>, String> {
@@ -158,7 +166,9 @@ fn edit_splits(engine: State<'_, Shared>, game: String, category: String, names:
     for (s, name) in run.segments_mut().iter_mut().zip(names) { s.set_name(name); }
     e.timer.set_run(run).map_err(|_| "Invalid run".to_string())?;
     e.has_run = true;
-    Ok(view(&e))
+    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    autosplitter::restore(engine.inner().clone(),game);
+    Ok(result)
 }
 #[tauri::command]
 fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec<String>) -> Result<View, String> {
@@ -170,7 +180,9 @@ fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec
     for name in names { run.push_segment(Segment::new(name)); }
     e.timer = Timer::new(run).map_err(|_| "Invalid run".to_string())?;
     e.has_run = true;
-    e.path = None; Ok(view(&e))
+    e.path = None;let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    autosplitter::restore(engine.inner().clone(),game);
+    Ok(result)
 }
 #[tauri::command]
 fn global_hotkeys(app: tauri::AppHandle, engine: State<'_, Shared>, enabled: bool) -> Result<String, String> {
@@ -210,7 +222,7 @@ fn main() {
     let mut run = Run::new();
     run.set_game_name("New Run");
     run.push_segment(Segment::new("Finish"));
-    let engine = Mutex::new(Engine { timer: Timer::new(run).expect("valid initial run"), has_run: false, editing: false, path: None, shortcuts: Vec::new() });
+    let engine = Arc::new(Mutex::new(Engine { timer: Timer::new(run).expect("valid initial run"), has_run: false, editing: false, path: None, shortcuts: Vec::new() }));
     let mut builder = tauri::Builder::default().manage(engine);
     if !is_wayland() {
         builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {

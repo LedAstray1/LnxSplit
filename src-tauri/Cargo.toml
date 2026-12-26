@@ -16,3 +16,11 @@ tauri-plugin-global-shortcut = "2"
 gtk = { version = "0.18", features = ["v3_24"] }
 serde_json = "1"
 futures-channel = "0.3"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+roxmltree = "0.20"
+# The crates.io 0.1.0 release lacks modern WASM process-memory imports.
+# Pin the upstream revision instead of tracking a moving branch.
+livesplit-auto-splitting = { git = "https://github.com/LiveSplit/livesplit-core.git", rev = "77f3a1d668c2a96a914a5bf392dd4de60df2853f" }
+
+[dev-dependencies]
+wat = "1"

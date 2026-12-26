@@ -1,0 +1,109 @@
+// Network catalog access; never runs on GTK's main thread.
+use std::{io::Read, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use serde_json::Value;
+
+const GAMES_API:&str="https://www.speedrun.com/api/v1/games";
+const AUTOSPLITTER_XML:&str="https://raw.githubusercontent.com/LiveSplit/LiveSplit.AutoSplitters/master/LiveSplit.AutoSplitters.xml";
+const LIMIT:usize=8*1024*1024;
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Game { pub id:String,pub name:String }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct AutoSplitter { pub names:Vec<String>,pub description:String,pub script_type:String,pub urls:Vec<String>,pub website:Option<String> }
+
+fn agent()->&'static ureq::Agent{
+    static AGENT:OnceLock<ureq::Agent>=OnceLock::new();
+    AGENT.get_or_init(||ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .timeout_write(Duration::from_secs(5))
+        .user_agent("LiveSplit-Linux/0.1.0").build())
+}
+fn body(request:ureq::Request)->Result<String,String>{
+    let response=request.call().map_err(|e|e.to_string())?;
+    let mut bytes=Vec::new();
+    response.into_reader().take((LIMIT+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>LIMIT{return Err("Catalog response is too large.".into());}
+    String::from_utf8(bytes).map_err(|e|e.to_string())
+}
+fn data(response:&str)->Result<Vec<Value>,String>{
+    let value:Value=serde_json::from_str(response).map_err(|e|e.to_string())?;
+    value.get("data").and_then(Value::as_array).cloned().ok_or_else(||"Unexpected catalog response.".into())
+}
+pub fn games(query:&str)->Result<Vec<Game>,String>{
+    let mut request=agent().get(GAMES_API).query("max","50");
+    if !query.trim().is_empty(){request=request.query("name",query.trim());}
+    let response=body(request)?;
+    let mut games:Vec<Game>=data(&response)?.iter().filter_map(|row|Some(Game{
+        id:row.get("id")?.as_str()?.to_owned(),
+        name:row.get("names")?.get("international")?.as_str()?.to_owned(),
+    })).filter(|g|!g.id.is_empty()&&!g.name.is_empty()).collect();
+    games.sort_by_key(|g|!same_name(&g.name,query));
+    Ok(games)
+}
+pub fn categories(game_id:&str)->Result<Vec<String>,String>{
+    if game_id.is_empty()||!game_id.bytes().all(|b|b.is_ascii_alphanumeric()){
+        return Err("Invalid game ID.".into());
+    }
+    let url=format!("{GAMES_API}/{game_id}/categories");
+    let mut result=Vec::new();
+    for row in data(&body(agent().get(&url))?)?{
+        if row.get("type").and_then(Value::as_str)!=Some("per-game"){continue;}
+        if let Some(name)=row.get("name").and_then(Value::as_str){
+            if !name.is_empty()&&!result.iter().any(|n|n==name){result.push(name.to_owned());}
+        }
+    }
+    Ok(result)
+}
+pub fn same_name(a:&str,b:&str)->bool{a.trim().to_lowercase()==b.trim().to_lowercase()}
+pub fn parse_registry(xml:&str)->Result<Vec<AutoSplitter>,String>{
+    let doc=roxmltree::Document::parse(xml).map_err(|e|e.to_string())?;
+    let root=doc.root_element();
+    if !root.has_tag_name("AutoSplitters"){return Err("Unexpected Auto Splitter catalog.".into());}
+    let mut result=Vec::new();
+    for node in root.children().filter(|n|n.has_tag_name("AutoSplitter")){
+        let val=|tag:&str| node.children().find(|n|n.has_tag_name(tag)).and_then(|n|n.text()).unwrap_or("").trim().to_owned();
+        let names:Vec<String>=node.children().filter(|n|n.has_tag_name("Games"))
+            .flat_map(|n|n.children().filter(|child|child.has_tag_name("Game")))
+            .filter_map(|n|n.text()).map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();
+        let urls:Vec<String>=node.children().filter(|n|n.has_tag_name("URLs"))
+            .flat_map(|n|n.children().filter(|child|child.has_tag_name("URL")))
+            .filter_map(|n|n.text()).map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();
+        let script_type=val("ScriptType");
+        let description=val("Description");
+        let website=val("Website");
+        let website=(!website.is_empty()).then_some(website);
+        if !names.is_empty(){result.push(AutoSplitter{names,description,script_type,urls,website});}
+    }
+    if result.is_empty(){return Err("Auto Splitter catalog is empty.".into());}
+    Ok(result)
+}
+pub fn registry()->Result<Arc<Vec<AutoSplitter>>,String>{
+    static CACHE:OnceLock<Mutex<Option<(Instant,Arc<Vec<AutoSplitter>>)>>> = OnceLock::new();
+    let cache=CACHE.get_or_init(||Mutex::new(None));
+    // Serializes concurrent downloads, and caches successful lookups for an hour.
+    let mut slot=cache.lock().map_err(|e|e.to_string())?;
+    if let Some((when,data))=slot.as_ref(){if when.elapsed()<Duration::from_secs(3600){return Ok(data.clone());}}
+    match body(agent().get(AUTOSPLITTER_XML)).and_then(|xml|parse_registry(&xml)){
+        Ok(entries)=>{let entries=Arc::new(entries);*slot=Some((Instant::now(),entries.clone()));Ok(entries)}
+        Err(error)=>slot.as_ref().map(|(_,data)|data.clone()).ok_or(error),
+    }
+}
+pub fn autosplitter<'a>(entries:&'a [AutoSplitter],name:&str)->Option<&'a AutoSplitter>{
+    // A game can be listed by several splitters. Prefer portable ASR/WASM
+    // over legacy Windows ASL when both are available.
+    entries.iter().filter(|e|e.names.iter().any(|n|same_name(n,name)))
+        .max_by_key(|e| e.script_type.eq_ignore_ascii_case("AutoSplittingRuntime") || e.urls.iter().any(|u|u.to_lowercase().ends_with(".wasm")))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn finds_alias_and_prefers_wasm(){
+        let xml=r#"<AutoSplitters><AutoSplitter><Games><Game>Example</Game></Games><Description>Legacy</Description><URLs><URL>https://example.org/test.asl</URL></URLs></AutoSplitter><AutoSplitter><Games><Game>Example</Game><Game>Alias</Game></Games><Description>A &amp; B</Description><ScriptType>AutoSplittingRuntime</ScriptType><URLs><URL>https://example.org/test.wasm</URL></URLs></AutoSplitter></AutoSplitters>"#;
+        let entries=parse_registry(xml).unwrap();
+        assert_eq!(autosplitter(&entries," example ").unwrap().description,"A & B");
+        assert!(autosplitter(&entries,"Alias").is_some());
+        assert!(autosplitter(&entries,"missing").is_none());
+        assert!(parse_registry("<foo/>").is_err());
+    }
+}

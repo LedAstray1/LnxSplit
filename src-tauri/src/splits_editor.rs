@@ -1,7 +1,7 @@
 // Native GTK splits editor. The livesplit-core Run Editor is the sole source
 // of truth; a clone is edited and is committed only when the user presses OK.
-use crate::{safe_to_replace, view, Shared, View};
-use gtk::{gdk_pixbuf, glib, prelude::*};
+use crate::{safe_to_replace, view, Shared, View, catalog_ui::{CatalogUi,Picker}};
+use gtk::{gdk, gdk_pixbuf, glib, prelude::*};
 use livesplit_core::{Run, Segment, TimingMethod, run::Editor, settings::Image as RunImage};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 use tauri::{AppHandle, Manager, State};
@@ -9,7 +9,10 @@ use futures_channel::oneshot;
 
 #[derive(Clone)]
 enum Column { Name, Split, Segment, Best, Comparison(String) }
-thread_local! { static ACTIVE_EDITOR: RefCell<Option<Rc<Ui>>> = RefCell::new(None); }
+thread_local! {
+    static ACTIVE_EDITOR: RefCell<Option<Rc<Ui>>> = RefCell::new(None);
+    static ICON_MENU: RefCell<Option<gtk::Menu>> = RefCell::new(None);
+}
 struct Ui {
     editor: RefCell<Option<Editor>>,
     dialog: gtk::Dialog,
@@ -26,7 +29,7 @@ struct Ui {
     down: gtk::Button,
     remove: gtk::Button,
     toolbar: gtk::Box,
-    comparison_toolbar: gtk::Box,
+    _catalog: Rc<CatalogUi>,
 }
 fn label(text: &str) -> gtk::Label {
     let l=gtk::Label::new(Some(text)); l.set_xalign(0.0); l
@@ -57,7 +60,18 @@ fn ask_text(ui:&Ui,title:&str,initial:&str)->Option<String> {
 fn file(ui:&Ui,title:&str,pattern:&str)->Option<std::path::PathBuf>{
     let d=gtk::FileChooserDialog::with_buttons(Some(title),Some(&ui.dialog),gtk::FileChooserAction::Open,&[("Cancel",gtk::ResponseType::Cancel),("Open",gtk::ResponseType::Accept)]);
     let filter=gtk::FileFilter::new();filter.set_name(Some(if pattern=="*.lss"{"LiveSplit splits"}else{"Image files"}));
-    if pattern=="*.lss"{filter.add_pattern(pattern);}else{filter.add_pixbuf_formats();}
+    if pattern=="*.lss"{filter.add_pattern(pattern);}else{
+        // GPatternSpec is case-sensitive; include all case combinations for
+        // the five supported extensions, including mixed-case filenames.
+        for extension in ["bmp","jpg","gif","jpeg","png"]{
+            for mask in 0..(1usize << extension.len()){
+                let suffix:String=extension.bytes().enumerate().map(|(i,b)| {
+                    if mask & (1 << i)!=0{b.to_ascii_uppercase() as char}else{b as char}
+                }).collect();
+                filter.add_pattern(&format!("*.{suffix}"));
+            }
+        }
+    }
     d.add_filter(filter);
     let response=d.run();let path=if response==gtk::ResponseType::Accept{d.filename()}else{None};unsafe{d.destroy()};path
 }
@@ -80,9 +94,67 @@ fn read_image(ui:&Ui)->Option<RunImage>{
         _=>{error(ui,"Could not read the image (maximum size: 16 MiB).");None}
     }
 }
+// None denotes the game icon; otherwise a segment at the clicked row.
+type IconTarget=Option<(TimingMethod,usize)>;
+fn change_icon(ui:&Rc<Ui>,target:IconTarget,image:Option<RunImage>){
+    ui.mutate(|e|match target{
+        None=>match image{Some(image)=>e.set_game_icon(image),None=>e.remove_game_icon()},
+        Some((method,index))=>{
+            if index>=e.run().segments().len(){return;}
+            e.select_timing_method(method);e.select_only(index);
+            match image{Some(image)=>e.active_segment().set_icon(image),None=>e.active_segment().remove_icon()}
+        }
+    });
+}
+fn close_icon_menu(){
+    let old=ICON_MENU.with(|m|m.borrow_mut().take());
+    if let Some(menu)=old{menu.popdown();if menu.attach_widget().is_some(){menu.detach();}}
+}
+fn icon_menu(ui:&Rc<Ui>,widget:&impl IsA<gtk::Widget>,event:&gdk::EventButton,target:IconTarget){
+    close_icon_menu();
+    let menu=gtk::Menu::new();
+    let has_icon={
+        let slot=ui.editor.borrow();let Some(e)=slot.as_ref()else{return;};
+        match target{
+            None=>!e.game_icon().is_empty(),
+            Some((_,i))=>e.run().segments().get(i).map(|s|!s.icon().is_empty()).unwrap_or(false),
+        }
+    };
+    let set=gtk::MenuItem::with_label("Set Icon");let remove=gtk::MenuItem::with_label("Remove Icon");
+    remove.set_sensitive(has_icon);
+    let weak=Rc::downgrade(ui);
+    set.connect_activate(move|_|{
+        let weak=weak.clone();glib::idle_add_local_once(move||{if let Some(ui)=weak.upgrade(){if let Some(image)=read_image(&ui){change_icon(&ui,target,Some(image));}}});
+    });
+    let weak=Rc::downgrade(ui);
+    remove.connect_activate(move|_|{if let Some(ui)=weak.upgrade(){change_icon(&ui,target,None);}});
+    menu.append(&set);menu.append(&remove);set.show();remove.show();
+    menu.set_attach_widget(Some(widget));
+    menu.connect_deactivate(|menu|{
+        ICON_MENU.with(|slot|{
+            if slot.borrow().as_ref()==Some(menu){
+                let old=slot.borrow_mut().take();
+                glib::idle_add_local_once(move||{if let Some(m)=old{if m.attach_widget().is_some(){m.detach();}}});
+            }
+        });
+    });
+    ICON_MENU.with(|slot|*slot.borrow_mut()=Some(menu.clone()));
+    menu.popup_at_pointer(Some(event));
+}
 fn tree()->gtk::TreeView{
-    let t=gtk::TreeView::new();t.set_headers_visible(true);t.set_grid_lines(gtk::TreeViewGridLines::Horizontal);
-    t.set_enable_search(false);t.selection().set_mode(gtk::SelectionMode::Multiple);t.set_hexpand(true);t.set_vexpand(true);t
+    let t=gtk::TreeView::new();t.set_headers_visible(true);t.set_grid_lines(gtk::TreeViewGridLines::Both);
+    t.set_activate_on_single_click(false);
+    t.set_enable_search(false);t.selection().set_mode(gtk::SelectionMode::Multiple);t.set_hexpand(true);t.set_vexpand(true);
+    // GTK3 paints its grid with the top border color of the treeview style.
+    // Keep the native background and selection, but make the grid visible
+    // even in themes whose default grid color matches the background.
+    let provider=gtk::CssProvider::new();
+    let css=b"treeview.view { -GtkTreeView-grid-line-width: 1; -GtkTreeView-grid-line-pattern: ''; border-top-color: alpha(currentColor, 0.36); }";
+    if provider.load_from_data(css).is_ok(){
+        t.style_context().add_provider(&provider,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    t
+
 }
 fn scrolled(t:&gtk::TreeView)->gtk::ScrolledWindow{
     let s=gtk::ScrolledWindow::new(None::<&gtk::Adjustment>,None::<&gtk::Adjustment>);
@@ -92,7 +164,8 @@ fn row_index(path:&gtk::TreePath)->Option<usize>{path.indices().first().and_then
 fn path_for(index:usize)->gtk::TreePath{gtk::TreePath::from_indicesv(&[index as i32])}
 fn make_text_column(ui:&Rc<Ui>,tree:&gtk::TreeView,title:&str,index:i32,kind:Column,method:TimingMethod){
     let renderer=gtk::CellRendererText::new();
-    renderer.set_editable(true);
+    // Activation is exclusively controlled by the double-click handler below.
+    renderer.set_editable(false);
     renderer.set_xalign(if matches!(&kind,Column::Name){0.0}else{1.0});
     renderer.set_xpad(8);
     let column=gtk::TreeViewColumn::new();column.set_title(title);column.set_resizable(true);
@@ -150,7 +223,7 @@ impl Ui {
             let mut slot=self.editor.borrow_mut();let Some(e)=slot.as_mut()else{self.updating.set(false);return;};
             let state=e.state();
             let icons=e.run().segments().iter().map(|s|pixbuf(s.icon(),24)).collect::<Vec<_>>();
-            (state,icons,pixbuf(e.game_icon(),64))
+            (state,icons,pixbuf(e.game_icon(),80))
         };
         let method=state.timing_method;let t=self.active_tree(method);
         let comparisons=state.comparison_names.iter().enumerate().filter(|(_,name)|name.as_str()!="Personal Best").map(|(i,n)|(i,n.clone())).collect::<Vec<_>>();
@@ -235,32 +308,34 @@ fn popup_choices(parent:&gtk::Button,ui:&Rc<Ui>,actions:Vec<(&str,Box<dyn Fn(&Rc
     popover.connect_closed(|p|{let p=p.clone();glib::idle_add_local_once(move||unsafe{p.destroy()});});
     popover.show_all();popover.popup();
 }
-fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<Option<Run>>){
+fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<Option<Run>>,engine:Shared){
     let state=editor.state();
     let dialog=gtk::Dialog::builder().title("Splits Editor").transient_for(parent).modal(true).destroy_with_parent(true).default_width(900).default_height(580).resizable(true).build();
     dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("OK",gtk::ResponseType::Ok);
     let root=gtk::Box::new(gtk::Orientation::Vertical,10);root.set_border_width(12);
     dialog.content_area().pack_start(&root,true,true,0);
-    // Native metadata form; game artwork sits on the right, separate from timing.
+    // Native metadata form, with game artwork to the left of the fields.
     let meta=gtk::Box::new(gtk::Orientation::Horizontal,14);root.pack_start(&meta,false,false,0);
+    let icon=gtk::Image::new();icon.set_size_request(80,80);let icon_button=gtk::Button::new();icon_button.add(&icon);icon_button.set_tooltip_text(Some("Choose game icon"));
+    icon_button.set_valign(gtk::Align::Start);meta.pack_start(&icon_button,false,false,0);
     let grid=gtk::Grid::new();grid.set_row_spacing(6);grid.set_column_spacing(10);grid.set_hexpand(true);meta.pack_start(&grid,true,true,0);
     let game_name=entry(&state.game);let category=entry(&state.category);let offset=entry(&state.offset);let attempts=entry(&state.attempts.to_string());
-    grid.attach(&label("Game Name"),0,0,1,1);grid.attach(&game_name,1,0,3,1);
-    grid.attach(&label("Run Category"),0,1,1,1);grid.attach(&category,1,1,3,1);
+    let game_picker=Picker::new(&game_name);let category_picker=Picker::new(&category);
+    grid.attach(&label("Game Name"),0,0,1,1);grid.attach(&game_picker.widget,1,0,3,1);
+    grid.attach(&label("Run Category"),0,1,1,1);grid.attach(&category_picker.widget,1,1,3,1);
     add_field(&grid,"Start Timer at",&offset,2,0);add_field(&grid,"Attempts",&attempts,2,2);
-    let icon_box=gtk::Box::new(gtk::Orientation::Vertical,4);meta.pack_end(&icon_box,false,false,0);
-    let icon=gtk::Image::new();icon.set_size_request(64,64);let icon_button=gtk::Button::new();icon_button.add(&icon);icon_button.set_tooltip_text(Some("Choose game icon"));
-    icon_box.pack_start(&icon_button,false,false,0);let remove_icon=make_button(&icon_box,"Remove Icon");
-    let toolbar=gtk::Box::new(gtk::Orientation::Horizontal,5);root.pack_start(&toolbar,false,false,0);
-    let above=make_button(&toolbar,"Insert Above");let below=make_button(&toolbar,"Insert Below");let remove=make_button(&toolbar,"Remove");
-    toolbar.pack_start(&gtk::Separator::new(gtk::Orientation::Vertical),false,false,4);
+    let auto_panel=crate::autosplitter_ui::Panel::new(&dialog,engine);
+    grid.attach(&auto_panel.widget,0,3,4,1);
+    let catalog=CatalogUi::connect(&dialog,game_picker,category_picker,auto_panel);
+    let body=gtk::Box::new(gtk::Orientation::Horizontal,10);body.set_vexpand(true);root.pack_start(&body,true,true,0);
+    let toolbar=gtk::Box::new(gtk::Orientation::Vertical,5);toolbar.set_valign(gtk::Align::Start);body.pack_start(&toolbar,false,false,0);
+    let above=make_button(&toolbar,"Insert Above");let below=make_button(&toolbar,"Insert Below");let remove=make_button(&toolbar,"Remove Segment");
     let up=make_button(&toolbar,"Move Up");let down=make_button(&toolbar,"Move Down");
-    let segment_icon=make_button(&toolbar,"Set Icon…");let remove_segment_icon=make_button(&toolbar,"Remove Icon");
-    let comparison_toolbar=gtk::Box::new(gtk::Orientation::Horizontal,5);root.pack_start(&comparison_toolbar,false,false,0);
-    let add_comparison=make_button(&comparison_toolbar,"Add Comparison…");let import=make_button(&comparison_toolbar,"Import Comparison…");
-    let manage=make_button(&comparison_toolbar,"Manage Comparisons…");
-    let other=gtk::Button::with_label("Other…");comparison_toolbar.pack_end(&other,false,false,0);
-    let notebook=gtk::Notebook::new();notebook.set_hexpand(true);notebook.set_vexpand(true);root.pack_start(&notebook,true,true,0);
+    toolbar.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal),false,false,3);
+    let add_comparison=make_button(&toolbar,"Add Comparison…");let import=make_button(&toolbar,"Import Comparison…");
+    let manage=make_button(&toolbar,"Manage Comparisons…");
+    let other=make_button(&toolbar,"Other…");
+    let notebook=gtk::Notebook::new();notebook.set_hexpand(true);notebook.set_vexpand(true);body.pack_start(&notebook,true,true,0);
     let real=tree();let game=tree();
     notebook.append_page(&scrolled(&real),Some(&label("Real Time")));
     notebook.append_page(&scrolled(&game),Some(&label("Game Time")));
@@ -271,15 +346,36 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     let emulator=gtk::CheckButton::with_label("Emulator");emulator.set_active(metadata.get("uses_emulator").and_then(|v|v.as_bool()).unwrap_or(false));
     add_field(&info,"Platform",&platform,0,0);add_field(&info,"Region",&region,1,0);add_field(&info,"Speedrun.com Run ID",&run_id,2,0);info.attach(&emulator,1,3,1,1);
     notebook.append_page(&info,Some(&label("Additional Info")));
-    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),game_name,category,offset,attempts,icon,run_id,up,down,remove,toolbar,comparison_toolbar});
+    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),game_name,category,offset,attempts,icon,run_id,up,down,remove,toolbar,_catalog:catalog.clone()});
     // Set up every binding with weak UI references. The response handler
     // retains the editor until the window has been closed or cancelled.
     for (tree,method) in [(&ui.real,TimingMethod::RealTime),(&ui.game,TimingMethod::GameTime)]{
         let weak=Rc::downgrade(&ui);let t=tree.downgrade();tree.selection().connect_changed(move|_|{if let (Some(ui),Some(t))=(weak.upgrade(),t.upgrade()){ui.sync_selection(&t,method);}});
+        let weak=Rc::downgrade(&ui);
+        tree.connect_button_press_event(move|tree,event|{
+            let double=event.button()==1 && event.event_type()==gdk::EventType::DoubleButtonPress;
+            let right=event.button()==3 && event.event_type()==gdk::EventType::ButtonPress;
+            if (!double&&!right)||event.window()!=tree.bin_window(){return glib::Propagation::Proceed;}
+            let (x,y)=event.position();
+            let Some((Some(path),Some(column),_,_))=tree.path_at_pos(x as i32,y as i32)else{return glib::Propagation::Proceed;};
+            let Some(ui)=weak.upgrade()else{return glib::Propagation::Proceed;};
+            let Some(index)=row_index(&path)else{return glib::Propagation::Proceed;};
+            if let Some(renderer)=gtk::prelude::CellLayoutExt::cells(&column).into_iter().next(){
+                if renderer.is::<gtk::CellRendererPixbuf>(){
+                    if right{icon_menu(&ui,tree,event,Some((method,index)));}
+                    else{glib::idle_add_local_once(move||{if let Some(icon)=read_image(&ui){change_icon(&ui,Some((method,index)),Some(icon));}});}
+                }else if double{
+                    if let Ok(text)=renderer.downcast::<gtk::CellRendererText>(){
+                        text.set_editable(true);tree.set_cursor_on_cell(&path,Some(&column),Some(&text),true);text.set_editable(false);
+                    }
+                }else{return glib::Propagation::Proceed;}
+            }
+            glib::Propagation::Stop
+        });
     }
     let weak=Rc::downgrade(&ui);notebook.connect_switch_page(move|_,_,page|{
         if let Some(ui)=weak.upgrade(){
-            let timings=page<2;ui.toolbar.set_sensitive(timings);ui.comparison_toolbar.set_sensitive(timings);
+            let timings=page<2;ui.toolbar.set_sensitive(timings);
             if timings{{let mut slot=ui.editor.borrow_mut();if let Some(e)=slot.as_mut(){e.select_timing_method(if page==0{TimingMethod::RealTime}else{TimingMethod::GameTime});}}ui.refresh(false);}
         }
     });
@@ -297,9 +393,13 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     connect_button(&ui.up,&ui,|ui|ui.mutate(|e|e.move_segments_up()));
     connect_button(&ui.down,&ui,|ui|ui.mutate(|e|e.move_segments_down()));
     connect_button(&icon_button,&ui,|ui|{if let Some(icon)=read_image(ui){ui.mutate(|e|e.set_game_icon(icon));}});
-    connect_button(&remove_icon,&ui,|ui|ui.mutate(|e|e.remove_game_icon()));
-    connect_button(&segment_icon,&ui,|ui|{if let Some(icon)=read_image(ui){ui.mutate(|e|e.active_segment().set_icon(icon));}});
-    connect_button(&remove_segment_icon,&ui,|ui|ui.mutate(|e|e.active_segment().remove_icon()));
+    let weak=Rc::downgrade(&ui);
+    icon_button.connect_button_press_event(move|widget,event|{
+        if event.button()==3&&event.event_type()==gdk::EventType::ButtonPress{
+            if let Some(ui)=weak.upgrade(){icon_menu(&ui,widget,event,None);}
+            glib::Propagation::Stop
+        }else{glib::Propagation::Proceed}
+    });
     connect_button(&add_comparison,&ui,|ui|{
         if let Some(name)=ask_text(ui,"Add Comparison",""){
             let result={ui.editor.borrow_mut().as_mut().unwrap().add_comparison(name)};
@@ -338,12 +438,14 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
         let Some(response_ui)=response_ui.upgrade()else{return;};
         let result=if response==gtk::ResponseType::Ok {
             if let Err(msg)=response_ui.commit_fields(){error(&response_ui,&msg);return;}
+            if let Err(msg)=response_ui._catalog.auto_panel.commit(){error(&response_ui,&msg);return;}
             response_ui.editor.borrow_mut().take().map(Editor::close)
         }else{response_ui.editor.borrow_mut().take();None};
         if let Some(send)=response_sender.borrow_mut().take(){let _=send.send(result);}
         d.hide();let d=d.clone();glib::idle_add_local_once(move||unsafe{d.destroy()});
     });
     dialog.connect_destroy(move |_|{
+        close_icon_menu();
         crate::native_ui::finish_modal_editor();
         ACTIVE_EDITOR.with(|active|{active.borrow_mut().take();});
         if let Some(send)=sender.borrow_mut().take(){let _=send.send(None);}
@@ -351,6 +453,7 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     dialog.show_all();
     notebook.set_current_page(Some(if state.timing_method==TimingMethod::GameTime{1}else{0}));
     ui.refresh(false);
+    catalog.start();
 }
 #[tauri::command]
 pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<Option<View>,String>{
@@ -363,12 +466,12 @@ pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<O
         editor.select_timing_method(e.timer.current_timing_method());
         e.editing=true;editor
     };
-    let (send,receive)=oneshot::channel();let handle=app.clone();
+    let (send,receive)=oneshot::channel();let handle=app.clone();let shared=engine.inner().clone();
     let scheduled=app.run_on_main_thread(move||{
         let Some(win)=handle.get_webview_window("main")else{let _=send.send(None);return;};
         let Ok(parent)=win.gtk_window()else{let _=send.send(None);return;};
         if !crate::native_ui::begin_modal_editor(){let _=send.send(None);return;}
-        build(&parent,editor,send);
+        build(&parent,editor,send,shared);
     });
     let result=if let Err(e)=scheduled{Err(e.to_string())}else{receive.await.map_err(|_|"Splits editor closed unexpectedly.".to_string())};
     let mut e=engine.lock().map_err(|e|e.to_string())?;e.editing=false;
@@ -379,7 +482,9 @@ pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<O
     e.timer.set_current_timing_method(method);
     if e.timer.set_current_comparison(comparison.as_str()).is_err(){let _=e.timer.set_current_comparison("Personal Best");}
     if !e.has_run{e.path=None;}e.has_run=true;
-    Ok(Some(view(&e)))
+    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    crate::autosplitter::restore(engine.inner().clone(),game);
+    Ok(Some(result))
 }
 
 #[cfg(test)]
