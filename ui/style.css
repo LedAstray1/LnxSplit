@@ -43,3 +43,28 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .layout-edit-footer label{display:flex;align-items:center;gap:3px;font-size:12px}
 .layout-edit-footer button{padding:5px 7px}
 .layout-edit-tools select{width:145px;position:relative;z-index:1;background:#303030;border:1px solid #555}
+/* Per-component timer settings. The compact first-launch clock retains its existing style. */
+#timer-window:not(.empty) .lc-clock{align-items:baseline;align-content:center;justify-content:flex-end;align-self:auto;line-height:1.08}
+#timer-window:not(.empty) .lc-clock-main{font-size:min(var(--component-size,var(--timer-size)),24vw);align-self:baseline}
+#timer-window:not(.empty) .lc-clock-fraction{font-size:min(calc(var(--component-size,var(--timer-size))*var(--fraction-ratio,.59)),15vw);align-self:baseline}
+#timer-window:not(.empty) .lc-clock.clock-centered{justify-content:center}
+.clock-gradient .lc-clock-main,.clock-gradient .lc-clock-fraction{background:linear-gradient(to bottom,#fff6 0%,transparent 45%,#0003 100%),linear-gradient(currentColor,currentColor);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.lc-detailed{flex-shrink:0;display:flex;flex-direction:column;justify-content:center;padding:5px 10px;min-width:0;gap:3px;overflow:hidden}
+.lc-detailed-top,.lc-detailed-bottom{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.lc-detailed .lc-clock{background:transparent;padding:0;flex:1;min-width:0}
+.lc-detailed .lc-clock-main{font-size:min(var(--component-size),20vw)!important}
+.lc-detailed .lc-clock-fraction{font-size:min(calc(var(--component-size)*var(--fraction-ratio)),11vw)!important}
+.lc-detailed-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-detailed-icon{object-fit:contain;flex-shrink:0}
+.lc-comparisons{min-width:0;flex:1;display:grid;grid-template-columns:minmax(0,max-content) max-content;justify-content:start;align-items:baseline;column-gap:6px;row-gap:2px}
+.lc-comparison{display:contents;white-space:nowrap}
+.lc-comparison-label{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lc-comparison-time{flex-shrink:0;font-variant-numeric:tabular-nums}
+.lc-detailed-bottom .lc-segment-clock{flex:0 0 auto}
+.timer-settings-preview fieldset{border:1px solid #555;padding:8px;margin:8px 0}
+.timer-settings-preview{max-height:90vh}
+/* Browser fallback mirrors the native notebook's actual component tabs. */
+.layout-settings-tabs{display:flex;align-items:stretch;gap:2px;overflow-x:auto;border-bottom:1px solid #555;margin-bottom:8px}
+.layout-settings-tabs button{white-space:nowrap;flex-shrink:0;background:transparent;border:0;border-bottom:2px solid transparent;padding:7px 9px;color:inherit}
+.layout-settings-tabs button[aria-selected=true]{background:#3c3c3c;border-bottom-color:#aaa}
+.layout-settings-tabs button:hover{background:#333}

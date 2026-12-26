@@ -1,12 +1,17 @@
+import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Version 2 layouts: ordered, repeatable component records, plus visual settings.
 // A record may carry component-specific configuration or original LSL XML.
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
-  ["title","Title"],["splits","Splits"],["timer","Timer"],["previous","Previous Segment"],
+  ["title","Title"],["splits","Splits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
   ["sum","Sum of Best"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
+export const COMPONENT_GROUPS=[
+ ["Timer",["detailed","timer"]],["List",["splits"]],
+ ["Information",["title","previous","sum"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
+];
 export const DEFAULTS=Object.freeze({
   base:"#202020",row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:"#eeeeee",
   ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:30,attempts:true,alwaysOnTop:false,
@@ -30,6 +35,14 @@ export function normalizeLayout(s={}){
     out.components=legacyOrder.filter(k=>s?.[k]!==false).map(kind=>({kind}));
     if(!out.components.length)out.components=[{kind:"timer"}];
   }
+  out.components=out.components.map(c=>{
+    if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.detailedtimer.dll")c={...c,kind:"detailed"};
+    if(isTimer(c.kind)){
+      const legacy=legacyTimerSettings(c.kind,c.legacyXml);
+      return {...c,settings:timerSettings(c.kind,{backgroundColor:out.base,...legacy,...c.settings},out.timerSize)};
+    }
+    return c;
+  });
   if(s?.legacy&&typeof s.legacy==="object"&&!Array.isArray(s.legacy))out.legacy=s.legacy;
   return out;
 }
@@ -45,7 +58,7 @@ export function moveComponent(list,index,to){
 }
 const dlls=new Map([
  ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","splits"],
- ["livesplit.timer.dll","timer"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],
+ ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);
 // Browser-only importer, matching the native importer. The original XML,

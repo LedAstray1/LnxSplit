@@ -3,14 +3,15 @@
 use gtk::{glib, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{cell::RefCell, rc::Rc};
-use tauri::{AppHandle, Manager};
+use std::{cell::{Cell,RefCell}, rc::Rc};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_COMPONENTS: usize = 128;
 const AVAILABLE: &[(&str, &str)] = &[
     ("title", "Title"),
     ("splits", "Splits"),
     ("timer", "Timer"),
+    ("detailed", "Detailed Timer"),
     ("previous", "Previous Segment"),
     ("sum", "Sum of Best"),
     ("separator", "Separator"),
@@ -36,7 +37,10 @@ impl LayoutComponent {
     fn new(kind: &str) -> Self {
         Self { kind: kind.into(), name: None, legacy_path: None, legacy_xml: None, extra: Default::default() }
     }
-    fn label(&self) -> String {
+    pub(crate) fn kind(&self)->&str{&self.kind}
+    pub(crate) fn settings(&self)->serde_json::Map<String,Value>{self.extra.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()}
+    pub(crate) fn set_settings(&mut self,values:serde_json::Map<String,Value>){self.extra.insert("settings".into(),Value::Object(values));}
+    pub(crate) fn label(&self) -> String {
         if let Some((_, name)) = AVAILABLE.iter().find(|&&(kind, _)| kind == self.kind.as_str()) {
             name.to_string()
         } else {
@@ -56,7 +60,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "" | "livesplit.separator.dll" => ("separator", None),
         "livesplit.blankspace.dll" => ("blank", None),
         "livesplit.graph.dll" => ("unsupported", Some("Graph")),
-        "livesplit.detailedtimer.dll" => ("unsupported", Some("Detailed Timer")),
+        "livesplit.detailedtimer.dll" => ("detailed", None),
         "livesplit.currentcomparison.dll" => ("unsupported", Some("Current Comparison")),
         "livesplit.delta.dll" => ("unsupported", Some("Delta")),
         "livesplit.possibletimesave.dll" => ("unsupported", Some("Possible Time Save")),
@@ -156,7 +160,26 @@ fn small_button(label: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, send: futures_channel::oneshot::Sender<Option<Vec<LayoutComponent>>>) {
+pub(crate) type Preview = Rc<dyn Fn(&[LayoutComponent])>;
+
+#[derive(Clone,Serialize)]
+struct LayoutPreview {
+    session: u32,
+    revision: u64,
+    components: Vec<LayoutComponent>,
+}
+
+fn make_preview(app:AppHandle,session:u32)->Preview {
+    let revision=Cell::new(0u64);
+    Rc::new(move|entries|{
+        let next=revision.get()+1;revision.set(next);
+        let _=app.emit_to("main","layout-preview",LayoutPreview{
+            session,revision:next,components:entries.to_vec(),
+        });
+    })
+}
+
+fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, preview:Preview, send: futures_channel::oneshot::Sender<Option<Vec<LayoutComponent>>>) {
     let dialog = gtk::Dialog::builder().title("Layout Editor").transient_for(parent).modal(true)
         .destroy_with_parent(true).default_width(550).default_height(350).resizable(true).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -198,19 +221,57 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     scroll.set_hexpand(true); scroll.set_vexpand(true); scroll.add(&tree);
     row.pack_start(&scroll, true, true, 0);
 
+    // GTK inserts a row before filling its two columns. Wait until the model
+    // is consistent; coalesce insert/delete/drag signals into one preview.
+    // The settings notebook owns the preview while it is open.
+    let suspended=Rc::new(Cell::new(false));
+    let closed=Rc::new(Cell::new(false));
+    let schedule_preview:Rc<dyn Fn()>={
+        let s=store.downgrade();let preview=preview.clone();
+        let suspended=suspended.clone();let closed=closed.clone();
+        let queued=Rc::new(Cell::new(false));
+        Rc::new(move||{
+            if closed.get()||suspended.get()||queued.replace(true){return;}
+            let s=s.clone();let p=preview.clone();let suspended=suspended.clone();let closed=closed.clone();let queued=queued.clone();
+            glib::idle_add_local_once(move||{
+                queued.set(false);
+                if closed.get()||suspended.get(){return;}
+                if let Some(s)=s.upgrade(){
+                    if let Ok(entries)=read_store(&s){if !entries.is_empty(){p(&entries);}}
+                }
+            });
+        })
+    };
+    let p=schedule_preview.clone();store.connect_row_inserted(move|_,_,_|p());
+    let p=schedule_preview.clone();store.connect_row_changed(move|_,_,_|p());
+    let p=schedule_preview.clone();store.connect_row_deleted(move|_,_|p());
+    let p=schedule_preview.clone();tree.connect_drag_end(move|_,_|p());
+
     // Only offered components are currently renderable. The plus menu is native GTK.
     let menu = gtk::Menu::new();
-    for &(kind, name) in AVAILABLE {
-        let item = gtk::MenuItem::with_label(name);
-        let t = tree.clone(); let s = store.clone();
-        item.connect_activate(move |_| {
-            if s.iter_n_children(None) >= MAX_COMPONENTS as i32 { return; }
-            let i = selected(&t).map(|i| i + 1).unwrap_or_else(|| s.iter_n_children(None));
-            append(&s, i, &LayoutComponent::new(kind));
-            select(&t, i);
-        });
-        menu.append(&item);
+    for (category,kinds) in [
+        ("Timer", &["detailed","timer"][..]), ("List", &["splits"][..]),
+        ("Information", &["title","previous","sum"][..]), ("Media", &[][..]),
+        ("Control", &[][..]), ("Other", &["separator","blank"][..])
+    ] {
+        let parent=gtk::MenuItem::with_label(category);
+        parent.set_sensitive(!kinds.is_empty());
+        let sub=gtk::Menu::new();
+        for &kind in kinds {
+            let name=AVAILABLE.iter().find(|&&(k,_)|k==kind).map(|&(_,n)|n).unwrap_or(kind);
+            let item=gtk::MenuItem::with_label(name);
+            let t=tree.clone();let s=store.clone();
+            item.connect_activate(move |_| {
+                if s.iter_n_children(None)>=MAX_COMPONENTS as i32{return;}
+                let i=selected(&t).map(|i|i+1).unwrap_or_else(||s.iter_n_children(None));
+                append(&s,i,&LayoutComponent::new(kind));select(&t,i);
+            });
+            sub.append(&item);
+        }
+        parent.set_submenu(Some(&sub));menu.append(&parent);
     }
+    menu.append(&gtk::SeparatorMenuItem::new());
+    let more=gtk::MenuItem::with_label("Download More…");more.set_sensitive(false);menu.append(&more);
     menu.show_all(); add.set_popup(Some(&menu));
 
     // Use weak tree references in model signals to avoid widget/model cycles.
@@ -244,9 +305,9 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
         }
     });
     let t = tree.clone(); let s = store.clone(); let u = update.clone();
-    up.connect_clicked(move |_| { move_row(&t, &s, -1); u(); });
+    let p=schedule_preview.clone();up.connect_clicked(move |_| { move_row(&t, &s, -1); u(); p(); });
     let t = tree.clone(); let s = store.clone(); let u = update.clone();
-    down.connect_clicked(move |_| { move_row(&t, &s, 1); u(); });
+    let p=schedule_preview.clone();down.connect_clicked(move |_| { move_row(&t, &s, 1); u(); p(); });
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let layout = gtk::Button::with_label("Layout");
@@ -254,7 +315,28 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     let vertical = gtk::RadioButton::with_label("Vertical");
     let horizontal = gtk::RadioButton::with_label_from_widget(&vertical, "Horizontal");
     vertical.set_active(true);
-    layout.set_sensitive(false); size.set_sensitive(false); horizontal.set_sensitive(false);
+    size.set_sensitive(false); horizontal.set_sensitive(false);
+    let schemas=Rc::new(schemas);
+    let edit:Rc<dyn Fn(Option<usize>)>={
+        let d=dialog.downgrade();let s=store.clone();let schemas=schemas.clone();let p=preview.clone();let suspended=suspended.clone();
+        Rc::new(move|index|{
+            let Some(d)=d.upgrade()else{return;};
+            let Ok(mut entries)=read_store(&s)else{return;};
+            suspended.set(true);
+            p(&entries);
+            if crate::timer_settings::edit(&d,&mut entries,&schemas,index,p.clone()){
+                for (i,c) in entries.iter().enumerate(){if let Some(iter)=s.iter_nth_child(None,i as i32){
+                    s.set_value(&iter,1,&serde_json::to_string(c).unwrap_or_default().to_value());
+                }}
+            }
+            suspended.set(false);
+            // The notebook may have been cancelled: restore the outer draft,
+            // not the original saved layout, until the outer editor closes.
+            p(&entries);
+        })
+    };
+    let e=edit.clone();layout.connect_clicked(move |_|e(None));
+    let e=edit.clone();tree.connect_row_activated(move|_,path,_|e(path.indices().first().and_then(|i|usize::try_from(*i).ok())));
     footer.pack_start(&layout, false, false, 0);
     footer.pack_start(&size, false, false, 0);
     footer.pack_start(&horizontal, false, false, 0);
@@ -269,6 +351,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
 
     let sender = Rc::new(RefCell::new(Some(send)));
     let response_sender = sender.clone();
+    let c=closed.clone();
     dialog.connect_response(move |d, response| {
         let result = if response == gtk::ResponseType::Ok {
             match read_store(&store) {
@@ -276,11 +359,13 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
                 _ => return,
             }
         } else { None };
+        c.set(true);
         if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(result); }
         d.hide();
         let d = d.clone(); glib::idle_add_local_once(move || unsafe { d.destroy() });
     });
     dialog.connect_destroy(move |_| {
+        closed.set(true);
         crate::native_ui::finish_modal_editor();
         if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }
     });
@@ -290,7 +375,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     tree.grab_focus();
 }
 #[tauri::command]
-pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>) -> Result<Option<Vec<LayoutComponent>>, String> {
+pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, session:u32) -> Result<Option<Vec<LayoutComponent>>, String> {
     if components.is_empty() || components.len() > MAX_COMPONENTS { return Err("Choose between 1 and 128 layout components.".into()); }
     let (send, receive) = futures_channel::oneshot::channel();
     let handle = app.clone();
@@ -298,7 +383,8 @@ pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>
         let Some(window) = handle.get_webview_window("main") else { let _ = send.send(None); return; };
         let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
         if !crate::native_ui::begin_modal_editor() { let _ = send.send(None); return; }
-        make_editor(&parent, components, send);
+        let preview=make_preview(handle.clone(),session);
+        make_editor(&parent, components, schemas, preview, send);
     }).map_err(|e| e.to_string())?;
     receive.await.map_err(|_| "Layout Editor closed unexpectedly.".into())
 }
@@ -314,6 +400,7 @@ mod tests {
           <Component><Path></Path><Settings/></Component>
           <Component><Path>LiveSplit.Timer.dll</Path><Settings><TimerHeight>70</TimerHeight></Settings></Component>
           <Component><Path>ThirdParty.Example.dll</Path></Component>
+          <Component><Path>LiveSplit.DetailedTimer.dll</Path><Settings><Height>120</Height></Settings></Component>
         </Components></Layout>"#;
         let result: Value = serde_json::from_str(&import_lsl(xml).unwrap()).unwrap();
         assert_eq!(result["components"][0]["kind"], "timer");
@@ -321,6 +408,7 @@ mod tests {
         assert_eq!(result["components"][2]["kind"], "separator");
         assert_eq!(result["components"][3]["kind"], "timer");
         assert_eq!(result["components"][4]["legacyPath"], "ThirdParty.Example.dll");
+        assert_eq!(result["components"][5]["kind"], "detailed");
         assert!(result["components"][3]["legacyXml"].as_str().unwrap().contains("70"));
         assert_eq!(result["legacy"]["mode"], "Horizontal");
         assert_eq!(result["direction"], "vertical");

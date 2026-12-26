@@ -3,7 +3,34 @@ export class PreviewEngine {
   constructor(now = () => performance.now()/1000) { this.now=now; this.newRun("","",["Finish"]); this.hasRun=false; }
   newRun(game, category, names) { if(!names.length||names.some(n=>!n.trim()))throw Error("Every split needs a name.");this.hasRun=true;this.game=game;this.category=category;this.rows=names.map(name=>({name,target:null,actual:null,best:null}));this.attempts=0;this.phase="NotRunning";this.index=null;this.elapsed=0;this.offset=0;this.method="RealTime";this.comparison="Personal Best";return this.state();}
   current() { return this.elapsed+(this.phase==="Running"?this.now()-this.started:0); }
-  state(){ return {hasRun:this.hasRun,game:this.game,category:this.category,attempts:this.attempts,time:this.method==="GameTime"?null:this.current(),phase:this.phase,index:this.index,method:this.method,comparison:this.comparison,comparisons:["Personal Best"],rows:this.rows.map(r=>({...r,target:this.method==="GameTime"?r.gameTarget??null:r.target,actual:this.method==="GameTime"?null:r.actual,best:this.method==="GameTime"?null:r.best})),path:null}; }
+  comparisonTarget(index,method){
+    const gt=method==="GameTime";
+    if(this.comparison==="Best Segments"){
+      const bests=this.rows.slice(0,index+1).map(r=>gt?r.gameBest:r.best);
+      return bests.every(v=>v!=null)?bests.reduce((sum,v)=>sum+v,0):null;
+    }
+    return gt?this.rows[index].gameTarget??null:this.rows[index].target;
+  }
+  compare(name){
+    if(!["Personal Best","Best Segments"].includes(name))throw Error("Comparison not found");
+    this.comparison=name;
+    return this.state();
+  }
+  state(){
+    const i=Math.min(this.rows.length-1,this.index??0),segment=this.rows[i];
+    const prev=this.rows.slice(0,i).findLast(r=>r.actual!=null);
+    const previousTarget=i===0?0:this.rows[i-1].target;
+    const previousGameTarget=i===0?0:this.rows[i-1].gameTarget??null;
+    const time=this.current(),target=this.comparisonTarget(i,"RealTime");
+    // Same two-color reduction of the core Timer's semantic state.
+    const pace=this.phase==="Paused"?"paused":this.phase==="Ended"||this.phase==="Running"&&time>=0?target==null||time<target?"ahead":"behind":"neutral";
+    const timerDetails={
+      realTime:{time,segmentTime:time-(prev?.actual??0),pace,comparisons:{"Personal Best":segment.target!=null&&previousTarget!=null?segment.target-previousTarget:null,"Best Segments":segment.best}},
+      gameTime:{time:null,segmentTime:null,pace:"neutral",comparisons:{"Personal Best":segment.gameTarget!=null&&previousGameTarget!=null?segment.gameTarget-previousGameTarget:null,"Best Segments":segment.gameBest??null}},
+      segmentName:segment.name,segmentIndex:i,segmentIconId:null
+    };
+    return {hasRun:this.hasRun,game:this.game,category:this.category,attempts:this.attempts,time:this.method==="GameTime"?null:time,timerDetails,phase:this.phase,index:this.index,method:this.method,comparison:this.comparison,comparisons:["Personal Best","Best Segments"],rows:this.rows.map((r,index)=>({...r,target:this.comparisonTarget(index,this.method),actual:this.method==="GameTime"?null:r.actual,best:this.method==="GameTime"?r.gameBest??null:r.best})),path:null};
+  }
   action(name) {
     if(name==="split") {
       if(this.phase==="NotRunning"){this.index=0;this.attempts++;this.elapsed=this.offset;this.started=this.now();this.phase="Running";}

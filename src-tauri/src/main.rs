@@ -1,6 +1,7 @@
 mod native_ui;
 mod splits_editor;
 mod layout_editor;
+mod timer_settings;
 mod catalog;
 mod catalog_ui;
 mod autosplitter;
@@ -30,38 +31,89 @@ struct Row {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct TimerDetail {
+    time: Option<f64>,
+    segment_time: Option<f64>,
+    pace: &'static str,
+    comparisons: std::collections::BTreeMap<String,Option<f64>>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TimerDetails {
+    real_time: TimerDetail,
+    game_time: TimerDetail,
+    segment_name: String,
+    segment_icon_id: Option<usize>,
+    segment_index: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct View {
     has_run: bool,
     game: String,
     category: String,
     attempts: u32,
     time: Option<f64>,
+    timer_details: TimerDetails,
     index: Option<usize>,
     phase: String,
     method: String,
     comparison: String,
     comparisons: Vec<String>,
+    comparison_labels: std::collections::BTreeMap<String,String>,
     rows: Vec<Row>,
     path: Option<String>,
 }
 fn seconds(t: Option<TimeSpan>) -> Option<f64> { t.map(|v| v.total_seconds()) }
+// Use livesplit-core's Timer component semantics rather than the last
+// completed split delta. Both timing methods are evaluated independently.
+fn timer_pace(snapshot:&livesplit_core::timing::Snapshot<'_>,method:TimingMethod)->&'static str{
+    use livesplit_core::{component::timer, settings::SemanticColor, GeneralLayoutSettings};
+    if snapshot.current_time()[method].is_none(){return "neutral";}
+    let component=timer::Component::with_settings(timer::Settings{
+        timing_method:Some(method), ..Default::default()
+    });
+    match component.state(snapshot,&GeneralLayoutSettings::default()).semantic_color {
+        SemanticColor::AheadGainingTime|SemanticColor::AheadLosingTime|SemanticColor::PersonalBest=>"ahead",
+        SemanticColor::BehindGainingTime|SemanticColor::BehindLosingTime=>"behind",
+        SemanticColor::Paused=>"paused",
+        _=>"neutral",
+    }
+}
 fn view(engine: &Engine) -> View {
     let t = &engine.timer;
     let snap = t.snapshot();
     let run = t.run();
     let m = t.current_timing_method();
     let comparison = t.current_comparison();
+    let index=t.current_split_index().unwrap_or(0).min(run.segments().len().saturating_sub(1));
+    let names:Vec<String>=run.comparisons().map(|s|s.to_string()).collect();
+    let detail=|method:TimingMethod|{
+        use livesplit_core::analysis::state_helper::{live_segment_time,comparison_single_segment_time};
+        let time=seconds(snap.current_time()[method]);
+        let segment_time=if t.current_phase()==TimerPhase::NotRunning {time} else {seconds(live_segment_time(&snap,index,method))};
+        let pace=timer_pace(&snap,method);
+        let comparisons=names.iter().map(|name|(name.clone(),seconds(comparison_single_segment_time(run,index,name,method)))).collect();
+        TimerDetail{time,segment_time,pace,comparisons}
+    };
+    let segment=&run.segments()[index];
+    let timer_details=TimerDetails{
+        real_time:detail(TimingMethod::RealTime),game_time:detail(TimingMethod::GameTime),
+        segment_name:segment.name().into(),segment_icon_id:if segment.icon().is_empty(){None}else{Some(segment.icon().id())},segment_index:index
+    };
     View {
         has_run: engine.has_run,
         game: run.game_name().into(),
         category: run.category_name().into(),
         attempts: run.attempt_count(),
         time: seconds(snap.current_time()[m]),
+        timer_details,
         index: t.current_split_index(),
         phase: format!("{:?}", t.current_phase()),
         method: if m == TimingMethod::RealTime { "RealTime".into() } else { "GameTime".into() },
         comparison: comparison.into(),
-        comparisons: run.comparisons().map(|s| s.to_string()).collect(),
+        comparison_labels:names.iter().map(|name|(name.clone(),livesplit_core::comparison::shorten(name).to_owned())).collect(),
+        comparisons: names,
         rows: run.segments().iter().map(|s| Row {
             name: s.name().into(),
             target: seconds(s.comparison_timing_method(comparison, m)),
@@ -84,6 +136,22 @@ fn act(timer: &mut Timer, action: &str) -> Result<(), String> {
         _ => return Err("Unknown command".into()),
     }
     Ok(())
+}
+// Fetch only when the active segment icon changes; avoid encoding icons in the 25 Hz state loop.
+#[tauri::command]
+fn segment_icon(engine: State<'_,Shared>,index:usize,id:usize)->Result<Option<String>,String>{
+    let e=engine.lock().map_err(|e|e.to_string())?;
+    let Some(segment)=e.timer.run().segments().get(index)else{return Ok(None);};
+    let icon=segment.icon();
+    if icon.is_empty()||icon.id()!=id{return Ok(None);}
+    let data=icon.data();
+    let mime=if data.starts_with(b"\x89PNG\r\n\x1a\n"){"image/png"}
+        else if data.starts_with(b"\xff\xd8"){"image/jpeg"}
+        else if data.starts_with(b"GIF8"){"image/gif"}
+        else if data.starts_with(b"BM"){"image/bmp"}
+        else if data.starts_with(b"RIFF")&&data.get(8..12)==Some(&b"WEBP"[..]){"image/webp"}
+        else{return Ok(None);};
+    Ok(Some(format!("data:{};base64,{}",mime,gtk::glib::base64_encode(data))))
 }
 #[tauri::command]
 fn state(engine: State<'_, Shared>) -> Result<View, String> {
@@ -243,7 +311,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }
@@ -265,6 +333,22 @@ mod tests {
         assert_eq!(timer.current_split_index(), Some(0));
         act(&mut timer, "reset").unwrap();
         assert_eq!(timer.current_phase(), TimerPhase::NotRunning);
+    }
+    #[test]
+    fn timer_pace_changes_during_first_segment_without_splitting() {
+        let mut segment=Segment::new("Finish");
+        let mut pb=livesplit_core::Time::new();
+        pb.game_time=Some(TimeSpan::from_seconds(10.0));
+        segment.set_personal_best_split_time(pb);
+        let mut run=Run::new();run.push_segment(segment);
+        let mut t=Timer::new(run).unwrap();
+        act(&mut t,"split").unwrap();
+        t.initialize_game_time();t.pause_game_time();
+        t.set_game_time(TimeSpan::from_seconds(7.0));
+        assert_eq!(timer_pace(&t.snapshot(),TimingMethod::GameTime),"ahead");
+        t.set_game_time(TimeSpan::from_seconds(11.0));
+        assert_eq!(timer_pace(&t.snapshot(),TimingMethod::GameTime),"behind");
+        assert_eq!(t.current_split_index(),Some(0));
     }
     #[test]
     fn lss_roundtrip() {
