@@ -1,0 +1,18 @@
+[package]
+name = "livesplit-linux"
+version = "0.1.0"
+edition = "2021"
+description = "Independent Linux speedrun timer based on livesplit-core"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+livesplit-core = "=0.13.0"
+serde = { version = "1", features = ["derive"] }
+rfd = "0.15"
+tauri-plugin-global-shortcut = "2"
+gtk = { version = "0.18", features = ["v3_24"] }
+serde_json = "1"
+futures-channel = "0.3"
