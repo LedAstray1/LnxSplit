@@ -29,3 +29,24 @@ test("compact startup and all-unsupported fallback retain usable timer",()=>{
  assert.deepEqual(visibleComponents(layout,true),[{kind:"timer"}]);
  assert.deepEqual(normalizeLayout({components:[]}).components.map(c=>c.kind),["timer"]);
 });
+
+test("fresh or reset layout uses Subsplits and transparent list backgrounds",()=>{
+ const fresh=normalizeLayout({});
+ assert.deepEqual(fresh.components.map(c=>c.kind),["title","subsplits","timer"]);
+ assert.equal(fresh.attempts,false);
+ assert.equal(fresh.components[1].settings.total,8);
+ assert.equal(fresh.components[1].settings.backgroundMode,"transparent");
+ const added=normalizeLayout({components:[{kind:"splits"},{kind:"subsplits"}]});
+ assert.equal(added.components[0].settings.total,10);
+ assert.ok(added.components.every(c=>c.settings.backgroundMode==="transparent"));
+ const saved=normalizeLayout({components:[{kind:"splits",settings:{backgroundMode:"alternating",total:16}}]});
+ assert.equal(saved.components[0].kind,"splits");
+ assert.equal(saved.components[0].settings.backgroundMode,"alternating");
+ assert.equal(saved.components[0].settings.total,16);
+});
+
+test("explicitly saved attempt count and information components remain enabled",()=>{
+ const saved=normalizeLayout({attempts:true,components:[{kind:"title"},{kind:"sum"},{kind:"previous"},{kind:"timer"}]});
+ assert.equal(saved.attempts,true);
+ assert.deepEqual(saved.components.map(c=>c.kind),["title","sum","previous","timer"]);
+});

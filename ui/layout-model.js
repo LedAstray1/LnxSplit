@@ -1,24 +1,26 @@
+import {normalizeSplits,legacySplitsSettings,isSplitList} from "./splits-model.js";
 import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Version 2 layouts: ordered, repeatable component records, plus visual settings.
 // A record may carry component-specific configuration or original LSL XML.
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
-  ["title","Title"],["splits","Splits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
+  ["title","Title"],["splits","Splits"],["subsplits","Subsplits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
   ["sum","Sum of Best"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
+const defaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
- ["Timer",["detailed","timer"]],["List",["splits"]],
+ ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
  ["Information",["title","previous","sum"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
 ];
 export const DEFAULTS=Object.freeze({
   base:"#202020",row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:"#eeeeee",
-  ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:30,attempts:true,alwaysOnTop:false,
+  ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:32,attempts:false,alwaysOnTop:false,
 });
 export function componentLabel(c){return known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
 export function supported(c){return known.has(c.kind);}
-export function defaultComponents(){return legacyOrder.map(kind=>({kind}));}
+export function defaultComponents(){return defaultOrder.map(kind=>({kind}));}
 export function normalizeLayout(s={}){
   const out={...DEFAULTS,version:2,direction:"vertical"};
   for(const k of Object.keys(DEFAULTS)){
@@ -32,7 +34,9 @@ export function normalizeLayout(s={}){
     out.components=entries.length?entries.map(c=>({...c})): [{kind:"timer"}];
   }else{
     // Migrate the existing checkbox-based layouts without re-enabling hidden components.
-    out.components=legacyOrder.filter(k=>s?.[k]!==false).map(kind=>({kind}));
+    out.components=legacyOrder.some(k=>typeof s?.[k]==="boolean")
+      ?legacyOrder.filter(k=>s?.[k]!==false).map(kind=>({kind}))
+      :defaultComponents();
     if(!out.components.length)out.components=[{kind:"timer"}];
   }
   out.components=out.components.map(c=>{
@@ -41,6 +45,8 @@ export function normalizeLayout(s={}){
       const legacy=legacyTimerSettings(c.kind,c.legacyXml);
       return {...c,settings:timerSettings(c.kind,{backgroundColor:out.base,...legacy,...c.settings},out.timerSize)};
     }
+    if(c.kind==="splits"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.subsplits.dll")c={...c,kind:"subsplits"};
+    if(isSplitList(c.kind))return {...c,settings:normalizeSplits({...legacySplitsSettings(c.legacyXml),...c.settings},out,c.kind)};
     return c;
   });
   if(s?.legacy&&typeof s.legacy==="object"&&!Array.isArray(s.legacy))out.legacy=s.legacy;
@@ -57,7 +63,7 @@ export function moveComponent(list,index,to){
   const copy=[...list];const [item]=copy.splice(index,1);copy.splice(to,0,item);return copy;
 }
 const dlls=new Map([
- ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","splits"],
+ ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","subsplits"],
  ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);

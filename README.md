@@ -129,3 +129,55 @@ Upstream: https://github.com/LiveSplit/livesplit-core
 - Website открывает официальный Website из XML или корень репозитория GitHub, полученный из URL загрузки.
 - Проверка на Linux: Activate → дождаться Deactivate → Settings → OK; запустить игру и проверить старт/сплиты/Game Time. Проверить Cancel, Deactivate, повторное открытие LSS и невалидный WASM. Portal 2 может требовать SAR, а также подходящий runtime/права чтения памяти процесса. Не нужно запускать таймер с root.
 - Исправление совместимости WASM: опубликованный ASR 0.1.0 заменён на закреплённую Git-ревизию с поддержкой `process_get_memory_range_count`, адресов, размеров и флагов диапазонов памяти. Обновлены адаптер таймера, инициализация, тик и чтение настроек. Для первой сборки нужен интернет и актуальный Rust (не ниже 1.97); при необходимости выполните `rustup update stable`. Добавлен регрессионный WASM-тест импорта четырёх функций. Нативный тест и проверка конкретной игры ещё не выполнены (в среде нет Cargo). 
+
+### Splits component settings
+Open **Edit Layout**, double-click Splits or use **Layout** and choose its tab.
+Each Splits component has its own background, visible row count, upcoming
+splits, separators, final split pinning, empty rows, row height and two-row mode;
+split name colors, icon visibility and size, delta/time formatting, and editable
+columns. Columns can be added, renamed, reordered and removed, with independent
+comparison and timing method. Changes preview live and are only saved after the
+outer editor is confirmed. The timer window remains neutral by default.
+The timer window automatically changes height to fit Total Splits (including
+empty slots), the row height, and other layout components. Manual resizing
+remains available. Legacy LSL Splits settings and supported column types are
+imported where recognized, with original XML retained for unsupported fields.
+
+### Subsplits component
+Add **List → Subsplits** in the Layout Editor. The underlying LSS is unchanged.
+Consecutive dash-prefixed split names form a section ending at the next
+ordinary split (or a split with an explicit section name). For example:
+
+```
+-Doors
+-Buttons
+{Team Building} Laser
+-Bridge
+{Mass and Velocity} Exit
+Finish
+```
+
+The section can be collapsed, expanded in context, or always expanded. Its
+header can show the section's comparison duration and a live section timer,
+with independent colors, accuracy and timing method. The same editable
+columns and layout settings as Splits remain available, including fixed
+Total Splits, padding and a pinned final split. The native editor updates the
+window height directly on GTK's main thread during numeric entry or slider
+changes; cancelling the outer editor restores the original window size.
+Legacy Subsplits DLL entries are imported as a distinct component, retaining
+their original XML for settings that are not yet recognized.
+
+The default layout contains Title (without attempt count), Subsplits (8 displayed rows), and Timer. Previous Segment and Sum of Best can be added manually. To reset an existing layout, use Open Layout and select `examples/default-layout.json`. Splits defaults to 10. Both list components use a transparent background by default. Scroll the list
+with the wheel or touchpad to inspect earlier or later entries. The final
+split stays pinned and the next split returns to the current-run viewport.
+Numeric columns share content-sized widths, leaving space for names.
+
+Subsplits starts without thin separators. The list uses native pixel scrolling
+with the scrollbar hidden. Contextual Subsplits expands only the browsed section during manual scrolling,
+keeping the other groups collapsed. The browse cursor moves with fractional
+wheel deltas and follows the current split again on the next split/reset.
+The section header shows its timer first and the comparison duration second;
+a positive overrun replaces the duration once the whole section is slower.
+Always Hide Subsplits remains collapsed during scrolling.
+
+Split and section comparison times include minutes even below one minute (0:35); clocks and deltas retain their own formatting. Fill controls group color swatches and the fill mode in one row, hiding unnecessary colors without discarding their values.

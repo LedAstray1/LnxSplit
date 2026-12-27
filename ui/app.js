@@ -1,14 +1,16 @@
+import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon} from "./subsplits-model.js";
+import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,formatTime,delta,parseTime} from "./preview-engine.js";
-import {RUN_SIZE,splitRows,compactParts} from "./window-model.js";
+import {RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
 import {COMPONENT_GROUPS,componentLabel,normalizeLayout,visibleComponents,moveComponent,supported,parseLegacyLayout} from "./layout-model.js";
-import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled} from "./timer-model.js";
+import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs} from "./layout-edit-session.js";
 const $=id=>document.getElementById(id);
 const native=!!window.__TAURI__;
 const invoke=native?window.__TAURI__.core.invoke:null;
 const win=native?window.__TAURI__.window.getCurrentWindow():null;
 const preview=native?null:new PreviewEngine();
-let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},lastRows="",lastIndex=null,noticeTimer,nativeEditorOpen=false;
+let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},noticeTimer,nativeEditorOpen=false;
 let mounted=[],mountKey="",layoutSessionId=0;
 try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
@@ -18,8 +20,28 @@ function applyVisibility(){
  $("timer-window").classList.toggle("empty",!hasRun);
  if(key!==mountKey){
    mountKey=key;
-   mounted=entries.map(c=>({kind:c.kind,spec:c,el:$("component-"+c.kind).content.firstElementChild.cloneNode(true)}));
-   $("timer-window").replaceChildren(...mounted.map(m=>m.el));lastRows="";lastIndex=null;
+   for(const m of mounted)m.iconObserver?.disconnect();
+   mounted=entries.map(c=>{
+     const m={kind:c.kind,spec:c,el:$("component-"+(c.kind==="subsplits"?"splits":c.kind)).content.firstElementChild.cloneNode(true)};
+     if(isSplitList(m.kind))m.el.addEventListener("wheel",e=>{
+       if(e.ctrlKey||!view||!m.listSettings||!e.deltaY)return;
+       const scroll=m.el.querySelector(".lc-split-scroll"),c=m.listSettings;
+       m.manualScrolling=true;
+       const top=wheelPixels(e.deltaY,e.deltaMode,c.height,scroll.clientHeight);
+       if(m.kind==="subsplits"&&c.subMode==="contextual"){
+         e.preventDefault();
+         // The browse cursor moves in raw-split coordinates rather than in
+         // collapsed display rows, so a new group replaces the old one.
+         const before=m.browsePosition??Math.min(view.rows.length-1,view.index??0);
+         m.browsePosition=advanceBrowsePosition(view.rows,before,top,c.height);
+         renderSplits(m,view,m.rowKey,true);
+       }else if(!scroll.contains(e.target)){
+         e.preventDefault();scroll.scrollBy({top,behavior:"smooth"});
+       }
+     },{passive:false});
+     return m;
+   });
+   $("timer-window").replaceChildren(...mounted.map(m=>m.el));
  }
  // Slider/color changes update existing timer elements in place. The split
  // list keeps its DOM and scrolling when only component settings change.
@@ -32,17 +54,208 @@ function applyVisibility(){
    if(m.kind==="title")m.el.querySelector(".lc-attempts").hidden=!settings.attempts;
  });
 }
-function applyLayout(persist=true){for(const k of ["base","row","alternate","active","text","ahead","behind"])document.documentElement.style.setProperty("--"+k,settings[k]);document.documentElement.style.setProperty("--timer-size",settings.timerSize+"px");document.documentElement.style.setProperty("--row-size",settings.rowSize+"px");applyVisibility();if(view)render(view);if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch{}}
+function applyLayout(persist=true){for(const k of ["base","row","alternate","active","text","ahead","behind"])document.documentElement.style.setProperty("--"+k,settings[k]);document.documentElement.style.setProperty("--timer-size",settings.timerSize+"px");document.documentElement.style.setProperty("--row-size",settings.rowSize+"px");applyVisibility();if(view){render(view);syncRunHeight();}if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch{}}
 function displayLayout(layout,persist){settings=layout;applyLayout(persist);}
 function logicalSize(size){const LogicalSize=window.__TAURI__.dpi?.LogicalSize??window.__TAURI__.window.LogicalSize;return new LogicalSize(size.width,size.height);}
 function resizeWindow(size){if(!native)return Promise.resolve();return win.setSize(logicalSize(size));}
-async function expandForRun(){if(!native)return;try{await win.setMinSize(logicalSize({width:220,height:180}));}catch(e){notify(e);}await resizeWindow(RUN_SIZE);}
+// Serialize resize requests: a rapid series of spin-button changes, including
+// Cancel, must leave the window at the most recently requested geometry.
+let pendingSize=null,activeSize=null,resizing=false,lastRequestedHeight=null;
+async function queueWindowResize(size,initial=false){
+ if(!native)return;
+ pendingSize={size,initial:initial||pendingSize?.initial||false};
+ if(resizing)return;
+ resizing=true;
+ try{
+   while(pendingSize){
+     const next=pendingSize;pendingSize=null;activeSize=next.size;
+     if(next.initial)try{await win.setMinSize(logicalSize({width:220,height:44}));}catch(e){notify(e);}
+     await resizeWindow(next.size);
+   }
+ }catch(e){lastRequestedHeight=null;notify(e);}
+ finally{activeSize=null;resizing=false;if(pendingSize){const next=pendingSize;queueWindowResize(next.size,next.initial);}}
+}
+function syncRunHeight(initial=false){
+ if(!native||!view?.hasRun||nativeEditorOpen)return;
+ const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
+ const hasSplits=entries.some(c=>isSplitList(c.kind));
+ if(!hasSplits){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
+ const targetHeight=Math.max(44,runLayoutHeight(entries));
+ const available=window.screen?.availHeight;
+ const height=Number.isFinite(available)&&available>44?Math.min(targetHeight,available):targetHeight;
+ if(!initial&&height===lastRequestedHeight)return;
+ lastRequestedHeight=height;
+ // The initial compact window expands to the usual width; setting edits
+ // preserve the current width even while the height changes.
+ const width=initial?RUN_SIZE.width:pendingSize?.size.width??activeSize?.width??window.innerWidth;
+ queueWindowResize({width,height},initial);
+}
 function color(el,d){el.classList.toggle("ahead",d!=null&&d<0);el.classList.toggle("behind",d!=null&&d>0);}
-function createSplitRow(r,i,v){
- const row=document.createElement("div");row.className="split"+(i%2?" alternate":"")+(v.index===i&&v.phase!=="Ended"?" current":"");row.dataset.index=i;
- const name=document.createElement("span");name.className="split-name"+(r.name.startsWith("-")?" sub":"");name.textContent=r.name;
- const d=document.createElement("span");d.className="delta";const diff=r.actual!=null&&r.target!=null?r.actual-r.target:null;d.textContent=diff==null?"":delta(diff);color(d,diff);
- const time=document.createElement("span");time.className="split-time";time.textContent=formatTime(r.actual??r.target);row.append(name,d,time);return row;
+const splitIcons=new Map();
+// A full scrollable list may contain hundreds of icons. Request them only
+// when they enter the visible area, not all at once while mounting the run.
+function fetchRowIcon(img,index,id){
+ if(!native||id==null)return;
+ img.dataset.iconIndex=index;img.dataset.iconId=id;img.hidden=false;img.style.visibility="hidden";
+}
+function loadRowIcon(img){
+ const id=Number(img.dataset.iconId),index=Number(img.dataset.iconIndex),key=String(id);
+ if(!splitIcons.has(key)){
+  if(splitIcons.size>512)splitIcons.clear();
+  splitIcons.set(key,invoke("segment_icon",{index,id}).catch(()=>null));
+ }
+ splitIcons.get(key).then(url=>{if(url&&img.isConnected){img.src=url;img.hidden=false;img.style.visibility="visible";}});
+}
+function observeRowIcons(m){
+ m.iconObserver?.disconnect();
+ if(!native)return;
+ const images=m.el.querySelectorAll("img[data-icon-id]");
+ if(typeof IntersectionObserver==="undefined"){for(const img of images)loadRowIcon(img);return;}
+ m.iconObserver=new IntersectionObserver((entries,observer)=>{
+  for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);loadRowIcon(e.target);}
+ });
+ for(const img of images)m.iconObserver.observe(img);
+}
+function splitBackground(mode,first,second){
+ return mode==="transparent"?"transparent":mode==="vertical"||mode==="horizontal"?`linear-gradient(${mode==="vertical"?"to bottom":"to right"},${first},${second})`:first;
+}
+// Fit numeric columns to the actual displayed values, not a percentage of
+// the entire window. All rows, headers and the pinned split share the tracks.
+const columnCanvas=document.createElement("canvas");
+const columnContext=columnCanvas.getContext("2d");
+function splitGrid(widths){return ["minmax(0,1fr)",...widths.map(w=>`minmax(0,${w}px)`)].join(" ");}
+function fitSplitColumns(m,c){
+ const widths=c.columns.map(()=>0),el=m.el;
+ const header=el.querySelector(".lc-split-header");
+ const styles=new Map(),measures=new Map(),digitsByFont=new Map();
+ const measure=(cell,kind)=>{
+   const value=cell.textContent;if(!value)return 0;
+   if(!styles.has(kind)){
+     const font=getComputedStyle(cell);styles.set(kind,`${font.fontWeight} ${font.fontSize} ${font.fontFamily}`);
+   }
+   const font=styles.get(kind),key=font+"|"+value;if(measures.has(key))return measures.get(key);
+   if(!columnContext)return value.length*8+2;
+   columnContext.font=font;
+   if(!digitsByFont.has(font))digitsByFont.set(font,"0123456789".split("").reduce((a,b)=>columnContext.measureText(a).width>=columnContext.measureText(b).width?a:b));
+   const widest=digitsByFont.get(font);
+   const width=Math.ceil(Math.max(columnContext.measureText(value).width,columnContext.measureText(value.replace(/\d/g,widest)).width))+2;
+   measures.set(key,width);return width;
+ };
+ for(const cell of el.querySelectorAll(".split-column")){
+   const j=+cell.dataset.column; widths[j]=Math.max(widths[j],measure(cell,cell.classList.contains("delta")?"delta":"time"));
+ }
+ if(c.columnLabels)for(const [j,cell] of [...header.children].slice(1).entries())widths[j]=Math.max(widths[j],Math.min(100,measure(cell,"header")));
+ // Even when the delta is empty, reserve only the width of a short value,
+ // rather than a large fixed column. This avoids a jump at the first split.
+ const sampleWidth=(text,size)=>{if(!columnContext)return text.length*8;columnContext.font=`${size}px ${getComputedStyle(el).fontFamily}`;return Math.ceil(columnContext.measureText(text).width)+2;};
+ for(let j=0;j<widths.length;j++){
+   const column=c.columns[j],isDelta=column.type==="delta"||column.type==="segmentDelta";
+   const digits=+(isDelta?c.deltaAccuracy:c.timeAccuracy);
+   const sample=(isDelta?"+0":"0:00")+(digits?"."+"0".repeat(digits):"");
+   widths[j]=Math.max(widths[j],sampleWidth(sample,isDelta?12:14));
+ }
+ const grid=splitGrid(widths);if(m.columnGrid===grid)return;m.columnGrid=grid;el.style.setProperty("--split-grid",grid);
+}
+function createSplitRow(r,i,v,c,entry=null){
+ const row=document.createElement("div"),active=(entry?.activeIndex??i)===v.index&&v.phase!=="Ended",position=active?"Current":v.index!=null&&i<v.index?"Before":"After";
+ row.className="split"+(i%2?" alternate":"")+(active?" current":"")+(c.twoRows?" two-rows":"");
+ row.style.height=c.height+"px";
+ if(c.thinSeparators)row.classList.add("thin-separator");
+ row.style.background=active?splitBackground(c.currentMode,c.currentColor,c.currentColor2):c.backgroundMode==="alternating"?(i%2?c.backgroundColor2:c.backgroundColor):"transparent";
+ row.dataset.index=i??"";
+ if(entry){row.dataset.activeIndex=entry.activeIndex;if(entry.collapsed)row.dataset.groupStart=entry.group.start;}
+ if(entry&&entry.group.grouped&&!entry.collapsed&&c.subOverride&&!active)row.style.background=splitBackground(c.subBgMode,c.subBgColor,c.subBgColor2);
+ const name=document.createElement("span");name.className="split-name"+((entry?entry.indent:r?.name.startsWith("-"))?" sub":"");
+ const blankIcon=reserveBlankIcon(entry,c);
+ if(r&&c.icons&&!entry?.hideIcon&&(r.iconId!=null||blankIcon)){
+  const img=document.createElement("img");img.className="split-icon";img.hidden=!blankIcon;img.style.visibility="hidden";img.alt="";img.style.width=img.style.height=Math.floor(c.height*c.iconSize/100/(c.twoRows?2:1))+"px";if(c.iconShadows)img.classList.add("shadow");if(r.iconId==null){img.classList.add("empty-icon");img.removeAttribute("src");}name.append(img);fetchRowIcon(img,i,r.iconId);
+ }
+ const label=document.createElement("span");label.className="split-name-text";label.textContent=entry?.name??r?.name??"";if(r&&c.abbreviate)label.classList.add("abbreviate");
+ name.append(label);if(c.nameOverride)name.style.color=c["name"+position];row.append(name);
+ for(const [j,column] of c.columns.entries()){
+  const cell=document.createElement("span");cell.className="split-column";cell.dataset.column=j;if(c.twoRows)cell.style.gridColumn=String(j+2);row.append(cell);
+ }
+ if(r)updateSplitValues(row,i,v,c,position);
+ if(r&&c.abbreviate)requestAnimationFrame(()=>{
+   if(!label.isConnected||label.scrollWidth<=label.clientWidth)return;
+   const words=(entry?.name??r.name).trim().split(/\s+/);
+   if(words.length>1){for(let j=0;j<words.length-1;j++){if(words[j].length>2)words[j]=words[j][0]+".";label.textContent=words.join(" ");if(label.scrollWidth<=label.clientWidth)break;}}
+ });
+ return row;
+}
+function updateSplitValues(row,i,v,c,position){
+ let changed=false;
+ position??=i===v.index&&v.phase!=="Ended"?"Current":v.index!=null&&i<v.index?"Before":"After";
+ row.querySelectorAll(".split-column").forEach((cell,j)=>{
+  const value=columnValue(v,i,c.columns[j],row.dataset.groupStart==null?null:+row.dataset.groupStart);const formatted=formatColumn(value.value,value.isDelta,c);if(cell.textContent!==formatted){changed ||= cell.textContent.replace(/\d/g,"0")!==formatted.replace(/\d/g,"0");cell.textContent=formatted;}
+  if(cell.classList.contains("delta")!==value.isDelta)changed=true;
+  cell.classList.toggle("delta",value.isDelta);cell.classList.toggle("split-time",!value.isDelta);color(cell,value.isDelta?value.value:null);
+  cell.style.color=value.live&&c.liveOverride?c.liveColor:!value.isDelta&&c.timeOverride?c["time"+position]:"";
+ });
+ return changed;
+}
+function createSectionHeader(entry,v,c){
+ const row=document.createElement("div");row.className="split-section-header";row.style.height=c.height+"px";row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
+ const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
+ if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=Math.floor(c.height*c.iconSize/100)+"px";if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
+ const label=document.createElement("span");label.textContent=c.sectionName?entry.name:"";name.append(label);
+ const times=document.createElement("span");times.className="section-values";
+ const target=document.createElement("span");target.className="section-total";if(c.sectionTextOverride)target.style.color=c.sectionTimeColor;
+ const timer=document.createElement("span");timer.className="section-timer";timer.style.color=c.sectionTimerColor;timer.classList.toggle("section-gradient",c.sectionGradient);times.append(timer,target);
+ row.append(name,times);row.dataset.sectionStart=entry.group.start;row.dataset.sectionEnd=entry.group.end;
+ updateSectionHeader(row,entry.group,v,c);return row;
+}
+function updateSectionHeader(row,group,v,c){
+ const t=sectionTimes(v,group,c),target=row.querySelector(".section-total"),timer=row.querySelector(".section-timer");
+ target.hidden=!c.sectionTotal;
+ target.textContent=t.overrun!=null?"+"+timerParts(t.overrun,"compact",c.sectionAccuracy).join(""):t.total==null?"—":timerParts(t.total,"minutes",c.sectionAccuracy).join("");
+ target.style.color=t.overrun!=null?"var(--behind)":c.sectionTextOverride?c.sectionTimeColor:"";
+ timer.hidden=!c.sectionTimer||!t.active||t.live==null;timer.textContent=t.live==null?"":timerParts(t.live,"compact",c.sectionTimerAccuracy).join("");
+}
+function renderSplits(m,v,rowKey,browseMoved=false){
+ const sub=m.kind==="subsplits",c=normalizeSplits(m.spec.settings,settings,m.kind),el=m.el,scroll=el.querySelector(".lc-split-scroll"),pin=el.querySelector(".lc-last-split"),header=el.querySelector(".lc-split-header");
+ const oldTop=scroll.scrollTop,oldHeight=m.listSettings?.height??c.height,oldEntries=m.scrollEntries;
+ el.style.background=c.backgroundMode==="alternating"?c.backgroundColor:splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+ el.style.setProperty("--split-height",c.height+"px");
+ el.style.flexBasis=splitAreaHeight(c)+"px";
+ const height=el.getBoundingClientRect().height,capacity=height>0?splitCapacity(c,height):c.total;
+ const anchor=JSON.stringify([v.path,v.game,v.category,v.rows.length,v.index,v.phase==="NotRunning",c.subMode,c.onlyCurrent,c.sectionHeader,c.minSectionsBefore]);
+ const reset=m.scrollAnchor!==anchor;
+ if(reset){m.scrollAnchor=anchor;m.manualScrolling=false;m.browsePosition=null;}
+ const browse=sub&&c.subMode==="contextual"&&m.manualScrolling&&Number.isFinite(m.browsePosition);
+ const plan=sub?subsplitScrollPlan(v.rows,v.index,c,capacity,browse?m.browsePosition:null):splitScrollPlan(v.rows.length,v.index,c,capacity);
+ m.rowKey=rowKey;m.listSettings=c;
+ const key=JSON.stringify([rowKey,c,capacity,browse?plan.focusGroupStart:null]);
+ const makeRow=entry=>entry==null?createSplitRow(null,null,v,c):sub?entry.kind==="header"?createSectionHeader(entry,v,c):createSplitRow(v.rows[entry.i],entry.i,v,c,entry):createSplitRow(v.rows[entry],entry,v,c);
+ if(key!==m.splitKey){
+  m.splitKey=key;header.hidden=!c.columnLabels;header.style.color=c.labelColor;
+  const spacer=document.createElement("span");header.replaceChildren(spacer,...c.columns.map(column=>{const s=document.createElement("span");s.textContent=column.name;return s;}));
+  // Render the full projected list inside a fixed-height scroll viewport.
+  // The final split always stays outside that scroll container.
+  scroll.style.maxHeight=plan.slots*c.height+"px";
+  scroll.style.flex=plan.pinned!=null&&!c.lockLast?"0 1 auto":"1 1 auto";
+  pin.style.marginTop=plan.pinned!=null&&c.lockLast?"auto":"0";
+  scroll.replaceChildren(...plan.rows.map(makeRow));
+  pin.replaceChildren(...(plan.pinned!=null?[makeRow(plan.pinned)]:[]));
+  pin.style.borderTop=c.lastSeparator&&c.lockLast?"1px solid #666":"none";
+  if(c.lastSeparator&&v.rows.length>1){
+    if(plan.pinned!=null&&!c.lockLast)pin.firstElementChild?.classList.add("last-separator");
+    else if(plan.pinned==null)scroll.querySelector(`[data-index="${v.rows.length-1}"]`)?.classList.add("last-separator");
+  }
+  // On expansion, a collapsed section maps to the matching header or first
+  // child. Preserve fractional scroll offset, even across a layout refresh.
+  if(m.manualScrolling&&!reset&&oldEntries){
+    const oldIndex=Math.floor(oldTop/oldHeight),oldEntry=oldEntries[oldIndex],offset=oldTop-oldIndex*oldHeight;
+    const mapped=sub?projectedAnchorIndex(plan.rows,oldEntry):plan.rows.indexOf(oldEntry);
+    scroll.scrollTop=mapped>=0?mapped*c.height+Math.min(offset,c.height-1):oldTop;
+  }else scroll.scrollTop=plan.start*c.height;
+  m.scrollEntries=plan.rows;
+  fitSplitColumns(m,c);observeRowIcons(m);
+ }else if(v.index!=null&&v.phase!=="Ended"){
+  const row=el.querySelector(sub?`[data-active-index="${v.index}"]`:`[data-index="${v.index}"]`);if(row&&updateSplitValues(row,+row.dataset.index,v,c,"Current"))fitSplitColumns(m,c);
+  if(sub)for(const row of el.querySelectorAll(".split-section-header"))updateSectionHeader(row,{start:+row.dataset.sectionStart,end:+row.dataset.sectionEnd},v,c);
+ }
+ if(browse&&browseMoved)scroll.scrollTo({top:plan.scrollPosition*c.height,behavior:"smooth"});
 }
 function fontStyle(el,font){
  const match=font.match(/\s+(\d+(?:\.\d+)?)$/),size=match?Number(match[1]):10;
@@ -105,18 +318,18 @@ function renderTimer(m,v){
  const rows=el.querySelectorAll(".lc-comparison");
  [c.comparison1,c.comparison2].forEach((choice,i)=>{
    const item=segmentComparison(d,choice,v.comparison);
-   const label=rows[i].querySelector(".lc-comparison-label");label.textContent=comparisonDisplayLabel(item.name,v.comparisonLabels);label.title=item.name;
-   rows[i].querySelector(".lc-comparison-time").textContent=timerParts(item.time,"compact",c.accuracy).join("");
+   const label=rows[i].querySelector(".lc-comparison-label");label.textContent=comparisonDisplayLabel(item.name,v.comparisonLabels);label.setAttribute("aria-label",item.name);
+   rows[i].querySelector(".lc-comparison-time").textContent=timerParts(item.time,"minutes",c.accuracy).join("");
  });
 }
 function render(v){
  if(!v)return;
- const wasEmpty=!view?.hasRun;view=v;
- if(wasEmpty!==!v.hasRun){applyVisibility();if(v.hasRun)expandForRun().catch(notify);}
+ const wasEmpty=!view?.hasRun,initial=wasEmpty&&v.hasRun,categoryChanged=view?.category!==v.category;view=v;
+ if(wasEmpty!==!v.hasRun){applyVisibility();if(!v.hasRun)lastRequestedHeight=null;}
  const [a,b]=v.hasRun?timeParts(v.time):compactParts(timeParts(v.time));
  const last=v.rows.slice(0,v.index??0).findLast(r=>r.actual!=null&&r.target!=null);
  const timerDelta=last?last.actual-last.target:null;
- const rowKey=JSON.stringify([v.rows,v.index,v.phase,v.hasRun]),rowsChanged=lastRows!==rowKey;
+ const rowKey=JSON.stringify([v.rows,v.index,v.phase,v.hasRun]);
  const completed=(v.index??0)-1;let previous=null;if(completed>=0&&v.rows[completed]?.actual!=null&&v.rows[completed]?.target!=null){const current=v.rows[completed];let prev=completed-1;while(prev>=0&&(v.rows[prev].actual==null||v.rows[prev].target==null))prev--;previous=current.actual-current.target-(prev>=0?v.rows[prev].actual-v.rows[prev].target:0);}
  const sum=formatTime(v.rows.every(r=>r.best!=null)?v.rows.reduce((a,r)=>a+r.best,0):null);
  for(const m of mounted){
@@ -126,22 +339,11 @@ function render(v){
      if(!v.hasRun){q(".lc-clock-main").textContent=a;q(".lc-clock-fraction").textContent=b;el.classList.toggle("paused",v.phase==="Paused");el.classList.toggle("running",v.phase==="Running");color(el,v.phase==="Paused"?null:timerDelta);}
      else renderTimer(m,v);
    }
-   else if(kind==="splits"&&rowsChanged){
-     const scroll=q(".lc-split-scroll"),top=scroll.scrollTop;
-     const {scrollable,pinned}=splitRows(v.hasRun?v.rows:[]);const fragment=document.createDocumentFragment();
-     scrollable.forEach((r,i)=>fragment.append(createSplitRow(r,i,v)));
-     scroll.replaceChildren(fragment);
-     q(".lc-last-split").replaceChildren(...(pinned?[createSplitRow(pinned,scrollable.length,v)]:[]));
-     scroll.scrollTop=top;
-     if(v.index!==lastIndex){
-       if(v.index===null)scroll.scrollTop=0;
-       else if(v.index>=scrollable.length)scroll.scrollTop=scroll.scrollHeight;
-       else {const current=scroll.querySelector(".current");if(current){const box=current.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();if(box.top<viewport.top)scroll.scrollTop-=viewport.top-box.top;else if(box.bottom>viewport.bottom)scroll.scrollTop+=box.bottom-viewport.bottom;}}
-     }
-   }else if(kind==="previous"){q(".lc-value").textContent=delta(previous);color(q(".lc-value"),previous);}
+   else if(isSplitList(kind))renderSplits(m,v,rowKey);
+   else if(kind==="previous"){q(".lc-value").textContent=delta(previous);color(q(".lc-value"),previous);}
    else if(kind==="sum")q(".lc-value").textContent=sum;
  }
- if(rowsChanged){lastRows=rowKey;lastIndex=v.index;}
+ if(initial||categoryChanged&&v.hasRun)syncRunHeight(initial);
 }
 async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
 async function perform(fn,params={}){if(busy)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
@@ -259,7 +461,8 @@ function previewTimerSettings(draft,selected,live){
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)).map(([c,i])=>[i,timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const schemaFor=kind=>isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)).map(([c,i])=>[i,isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const tabItems=layoutSettingsTabs(draft);
@@ -271,16 +474,39 @@ function previewTimerSettings(draft,selected,live){
    for(const tab of tabs.children)tab.setAttribute("aria-selected",String(Number(tab.dataset.index)===active));
    body.replaceChildren();
    if(!values.has(active)){body.append(paragraph("Settings are not implemented yet."));return;}
-   const v=values.get(active),groups=timerSchema(draft[active].kind,view?.comparisons,settings.timerSize),rows=[];
-   for(const group of groups){const box=document.createElement("fieldset");if(group.label){const legend=document.createElement("legend");legend.textContent=group.label;box.append(legend);}
-     for(const f of group.fields){const i=f.kind==="select"?document.createElement("select"):input({check:"checkbox",slider:"range",color:"color",font:"text"}[f.kind]||"text",v[f.key]);
+   const v=values.get(active),groups=schemaFor(draft[active].kind),rows=[];
+   const syncDependencies=()=>{for(const [f,i] of rows){i.disabled=!fieldEnabled(f,v);i.hidden=!fieldVisible(f,v);}};
+   for(const group of groups){const inlineRows=new Map();const box=document.createElement("fieldset");if(group.label){const legend=document.createElement("legend");legend.textContent=group.label;box.append(legend);}
+     for(const f of group.fields){
+       if(f.kind==="hint"){box.append(paragraph(f.label));continue;}
+       if(f.kind==="columns"){
+         const add=document.createElement("button");add.type="button";add.textContent="Add Column";add.disabled=v.columns.length>=16;
+         add.onclick=()=>{v.columns.push({name:"Time",type:"split",comparison:"current",method:"current"});live(nestedComponents());draw();};box.append(add);
+         v.columns.forEach((column,j)=>{
+           const sub=document.createElement("fieldset");const legend=document.createElement("legend");legend.textContent="Column: "+column.name;sub.append(legend);
+           for(const [k,l] of [["name","Name"],["type","Column Type"],["comparison","Comparison"],["method","Timing Method"]]){
+             const i=k==="name"?input("text",column[k]):document.createElement("select");
+             if(k!=="name"){const choices=f.columnOptions[k];i.append(...choices.map(([k,l])=>new Option(l,k)));if(!choices.some(([x])=>x===column[k]))i.append(new Option(column[k],column[k]));}
+             i.value=column[k];i.oninput=()=>{column[k]=i.value;if(k==="name")legend.textContent="Column: "+i.value;live(nestedComponents());};sub.append(field(l,i));
+           }
+           for(const [label,action,disabled] of [["Move Up",()=>{v.columns=moveComponent(v.columns,j,j-1);},j===0],["Move Down",()=>{v.columns=moveComponent(v.columns,j,j+1);},j===v.columns.length-1],["Remove Column",()=>{v.columns.splice(j,1);},false]]){
+             const b=document.createElement("button");b.type="button";b.textContent=label;b.disabled=disabled;b.onclick=()=>{action();live(nestedComponents());draw();};sub.append(b);
+           }box.append(sub);
+         });continue;
+       }
+       const i=f.kind==="select"?document.createElement("select"):input({check:"checkbox",slider:"range",number:"number",color:"color",font:"text"}[f.kind]||"text",v[f.key]);
        if(f.kind==="select")i.append(...f.options.map(([k,l])=>new Option(l,k)),...(!f.options.some(([k])=>k===v[f.key])?[new Option(v[f.key],v[f.key])]:[]));
        if(f.kind==="check")i.checked=v[f.key];else i.value=f.kind==="color"?v[f.key].slice(0,7):v[f.key];
-       if(f.kind==="slider"){i.min=f.min;i.max=f.max;i.step=1;}
-       const row=field(f.label,i);rows.push([f,i]);box.append(row);
-       i.oninput=()=>{v[f.key]=f.kind==="check"?i.checked:f.kind==="slider"?+i.value:i.value;for(const [f,i] of rows)i.disabled=!fieldEnabled(f,v);live(nestedComponents());};
+       if(f.kind==="slider"||f.kind==="number"){i.min=f.min;i.max=f.max;i.step=1;}
+       if(f.inlineGroup){
+         let row=inlineRows.get(f.inlineGroup);
+         if(!row){row=document.createElement("div");row.className="inline-background-row";const label=document.createElement("span");label.textContent=f.inlineGroup+":";row.append(label);inlineRows.set(f.inlineGroup,row);box.append(row);}
+         i.setAttribute("aria-label",f.label);row.append(i);
+       }else box.append(field(f.label,i));
+       rows.push([f,i]);
+       i.oninput=()=>{v[f.key]=f.kind==="check"?i.checked:(f.kind==="slider"||f.kind==="number")?+i.value:i.value;syncDependencies();live(nestedComponents());};
      }body.append(box);
-   }for(const [f,i] of rows)i.disabled=!fieldEnabled(f,v);
+   }syncDependencies();
  }
  draw();
  const buttons=document.createElement("div");buttons.className="actions";
@@ -293,15 +519,16 @@ async function editLayout(){
    nativeEditorOpen=true;
    const session=++layoutSessionId;
    const original=settings,edit=createLayoutEditSession(original,displayLayout,session);
-   let unlisten;
+   let unlisten,committed=false;
    try{
      // Listen before opening GTK. Session/revision filtering rejects any
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,schemas:{timer:schema("timer"),detailed:schema("detailed")}});
-     edit.finish(result);
+     const result=await invoke("open_layout_editor",{session,components:original.components,schemas:{timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     committed=Array.isArray(result);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;}
+   if(committed)syncRunHeight();
    return;
  }
  if($("editor").open)return;

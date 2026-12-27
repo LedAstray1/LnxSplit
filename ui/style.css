@@ -1,4 +1,4 @@
-:root{color-scheme:dark;--base:#202020;--row:#2a2a2a;--alternate:#242424;--active:#4b4b4b;--text:#eee;--muted:#aaa;--ahead:#76d39a;--behind:#ed8888;--timer-size:62px;--row-size:30px;--font:system-ui,sans-serif}
+:root{color-scheme:dark;--base:#202020;--row:#2a2a2a;--alternate:#242424;--active:#4b4b4b;--text:#eee;--muted:#aaa;--ahead:#76d39a;--behind:#ed8888;--timer-size:62px;--row-size:32px;--font:system-ui,sans-serif}
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--base);color:var(--text);font:14px var(--font)}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:1px solid #aaa;outline-offset:2px}
 #timer-window{height:100%;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;cursor:default;min-width:0}
 .lc-title{position:relative;text-align:center;padding:9px 32px 8px;background:var(--base);flex-shrink:0;overflow:hidden}
@@ -68,3 +68,29 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .layout-settings-tabs button{white-space:nowrap;flex-shrink:0;background:transparent;border:0;border-bottom:2px solid transparent;padding:7px 9px;color:inherit}
 .layout-settings-tabs button[aria-selected=true]{background:#3c3c3c;border-bottom-color:#aaa}
 .layout-settings-tabs button:hover{background:#333}
+/* Splits component: all presentation belongs to the individual instance. */
+.lc-split-header{height:22px;flex-shrink:0;display:grid;align-items:center;gap:9px;padding:0 11px;font-size:11px;text-align:right;white-space:nowrap;overflow:hidden;border-bottom:1px solid #7776}
+.lc-split-header[hidden]{display:none}.lc-split-header span{min-width:44px;overflow:hidden;text-overflow:ellipsis}
+.split{box-sizing:border-box;min-height:0}.split.current{box-shadow:none}.split.thin-separator{border-bottom:1px solid #8883}.split.last-separator{border-top:1px solid #666}
+.split-name{display:flex;align-items:center;gap:5px;min-width:0}.split-name-text{overflow:hidden;text-overflow:ellipsis;min-width:0}.split-name-text.abbreviate{font-stretch:condensed}
+.split-icon{object-fit:contain;flex-shrink:0}.split-icon.shadow{filter:drop-shadow(1px 1px 2px #000b)}
+.split-column{min-width:44px;text-align:right;overflow:hidden;text-overflow:clip;font-variant-numeric:tabular-nums}.split-column.split-time{min-width:55px}
+.split.two-rows{grid-template-rows:1fr 1fr;gap:0 9px}.split.two-rows .split-name{grid-column:1/-1;grid-row:1}.split.two-rows .split-column{grid-row:2}
+.split-section-header{box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 11px;border-bottom:1px solid #8885;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;font-weight:600}
+.section-heading{display:flex;align-items:center;gap:5px;min-width:0;flex:1}.section-heading>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.section-values{display:flex;gap:8px;align-items:baseline;flex-shrink:0}.section-total{font-size:14px}.section-timer{font-size:15px}
+.section-gradient{background:linear-gradient(to bottom,#fff6,transparent 45%,#0003),linear-gradient(currentColor,currentColor);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.split-icon.empty-icon{visibility:hidden}
+/* Shared intrinsic column widths, leaving the remaining space to split names. */
+.split,.lc-split-header{grid-template-columns:var(--split-grid,minmax(0,1fr));column-gap:7px;padding-left:9px;padding-right:9px}
+.split-column,.split-column.split-time,.lc-split-header span{min-width:0}
+.split-name-text{flex:1 1 auto}
+.split-section-header{padding-left:9px;padding-right:9px}
+.lc-split-scroll{overflow-anchor:none;scroll-behavior:auto}
+
+/* One native-style fill row in the browser preview, with only applicable colors. */
+.inline-background-row{display:flex;align-items:center;gap:6px;margin-bottom:11px;font-size:12px}
+.inline-background-row>span{flex:1 1 125px;min-width:0}
+.inline-background-row>select{flex:0 1 154px;min-width:0;background:#1e1e1e;border:1px solid #555;padding:5px}
+.inline-background-row>input[type=color]{flex:0 0 30px;width:30px;height:26px;padding:2px;background:#1e1e1e;border:1px solid #555}
+.inline-background-row>[hidden]{display:none!important}

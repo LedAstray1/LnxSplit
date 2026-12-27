@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {timerParts,timerSettings,timerSchema,fieldEnabled,selectedMethod,segmentComparison,comparisonDisplayLabel,timerClockColor,legacySettingsFromValues} from "../ui/timer-model.js";
+import {timerParts,timerSettings,timerSchema,fieldEnabled,fieldVisible,selectedMethod,segmentComparison,comparisonDisplayLabel,timerClockColor,legacySettingsFromValues} from "../ui/timer-model.js";
 import {normalizeLayout,visibleComponents,COMPONENT_GROUPS} from "../ui/layout-model.js";
 import {PreviewEngine} from "../ui/preview-engine.js";
 test("all requested timer precision and padding patterns",()=>{
@@ -26,7 +26,7 @@ test("method selection, comparison names, and dependent fields",()=>{
  const fields=timerSchema("detailed").flatMap(g=>g.fields);
  assert.equal(fieldEnabled(fields.find(f=>f.key==="comparison2"),cfg),false);
  assert.equal(fieldEnabled(fields.find(f=>f.key==="nameFont"),cfg),false);
- assert.equal(fieldEnabled(fields.find(f=>f.key==="backgroundColor2"),{backgroundMode:"vertical"}),true);
+ assert.equal(fieldVisible(fields.find(f=>f.key==="backgroundColor2"),{backgroundMode:"vertical"}),true);
 });
 test("old detailed timer migrates; known LSL fields are translated",()=>{
  const layout=normalizeLayout({components:[{kind:"unsupported",legacyPath:"Components\\LiveSplit.DetailedTimer.dll",legacyXml:"<Component/>"}]});
@@ -71,4 +71,30 @@ test("clock changes ahead/behind within one segment and respects the main compar
  e.action("split");assert.equal(e.state().timerDetails.realTime.pace,"ahead");
  t=21;assert.equal(e.state().timerDetails.realTime.pace,"behind");
  e.action("pause");assert.equal(e.state().timerDetails.realTime.pace,"paused");
+});
+
+import {splitsSchema,normalizeSplits} from "../ui/splits-model.js";
+test("all fill controls form one row and show only the required color swatches",()=>{
+ for(const groups of [timerSchema("timer"),timerSchema("detailed"),splitsSchema(),splitsSchema([],{},"subsplits")]){
+  for(const group of groups){
+   const names=new Set(group.fields.map(f=>f.inlineGroup).filter(Boolean));
+   for(const name of names){
+    const fields=group.fields.filter(f=>f.inlineGroup===name);
+    assert.deepEqual(fields.map(f=>f.kind),["color","color","select"]);
+    assert.equal(group.fields.indexOf(fields[2])-group.fields.indexOf(fields[0]),2);
+    const [first,second,mode]=fields;
+    for(const [key] of mode.options){
+     const values={[mode.key]:key};
+     assert.equal(fieldVisible(first,values),key!=="transparent");
+     assert.equal(fieldVisible(second,values),["vertical","horizontal","alternating"].includes(key));
+     assert.equal(fieldVisible(mode,values),true);
+    }
+   }
+  }
+ }
+ const cfg=normalizeSplits({backgroundMode:"transparent",backgroundColor:"#123456",backgroundColor2:"#abcdef"});
+ assert.equal(cfg.backgroundColor,"#123456");
+ assert.equal(cfg.backgroundColor2,"#abcdef");
+ assert.deepEqual(timerParts(35,"minutes","0"),["0:35",""]);
+ assert.deepEqual(timerParts(35,"compact","2"),["35",".00"]);
 });

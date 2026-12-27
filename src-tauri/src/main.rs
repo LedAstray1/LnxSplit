@@ -28,7 +28,16 @@ struct Row {
     target: Option<f64>,
     actual: Option<f64>,
     best: Option<f64>,
+    icon_id: Option<usize>,
+    times: RowTimes,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RowTimes { real_time: RowMethod, game_time: RowMethod }
+#[derive(Serialize)]
+struct RowMethod { actual: Option<f64>, best: Option<f64>, comparisons: std::collections::BTreeMap<String, RowComparison> }
+#[derive(Serialize)]
+struct RowComparison { split: Option<f64>, segment: Option<f64> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TimerDetail {
@@ -113,12 +122,23 @@ fn view(engine: &Engine) -> View {
         method: if m == TimingMethod::RealTime { "RealTime".into() } else { "GameTime".into() },
         comparison: comparison.into(),
         comparison_labels:names.iter().map(|name|(name.clone(),livesplit_core::comparison::shorten(name).to_owned())).collect(),
-        comparisons: names,
-        rows: run.segments().iter().map(|s| Row {
+        comparisons: names.clone(),
+        rows: run.segments().iter().enumerate().map(|(i,s)| {
+          let data=|method:TimingMethod| RowMethod {
+            actual:seconds(s.split_time()[method]), best:seconds(s.best_segment_time()[method]),
+            comparisons:names.iter().map(|name|(name.clone(),RowComparison {
+              split:seconds(s.comparison_timing_method(name,method)),
+              segment:seconds(livesplit_core::analysis::state_helper::comparison_single_segment_time(run,i,name,method)),
+            })).collect(),
+          };
+          Row {
             name: s.name().into(),
             target: seconds(s.comparison_timing_method(comparison, m)),
             actual: seconds(s.split_time()[m]),
             best: seconds(s.best_segment_time()[m]),
+            icon_id:if s.icon().is_empty(){None}else{Some(s.icon().id())},
+            times:RowTimes{real_time:data(TimingMethod::RealTime),game_time:data(TimingMethod::GameTime)},
+          }
         }).collect(),
         path: engine.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
     }

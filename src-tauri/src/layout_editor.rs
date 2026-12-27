@@ -10,6 +10,7 @@ const MAX_COMPONENTS: usize = 128;
 const AVAILABLE: &[(&str, &str)] = &[
     ("title", "Title"),
     ("splits", "Splits"),
+    ("subsplits", "Subsplits"),
     ("timer", "Timer"),
     ("detailed", "Detailed Timer"),
     ("previous", "Previous Segment"),
@@ -53,7 +54,8 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
     match file.as_str() {
         "livesplit.title.dll" => ("title", None),
-        "livesplit.splits.dll" | "livesplit.subsplits.dll" => ("splits", None),
+        "livesplit.splits.dll" => ("splits", None),
+        "livesplit.subsplits.dll" => ("subsplits", None),
         "livesplit.timer.dll" => ("timer", None),
         "livesplit.previoussegment.dll" => ("previous", None),
         "livesplit.sumofbest.dll" => ("sum", None),
@@ -169,10 +171,52 @@ struct LayoutPreview {
     components: Vec<LayoutComponent>,
 }
 
-fn make_preview(app:AppHandle,session:u32)->Preview {
+// Native GTK resizing is performed on the GTK thread itself. WebView IPC
+// window commands can wait until the nested GTK modal loop has closed.
+#[derive(Clone,Default,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct PreviewGeometry {
+    enabled: bool,
+    screen_height: i32,
+    heights: std::collections::HashMap<String,i32>,
+}
+fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry)->Option<i32>{
+    if !geometry.enabled{return None;}
+    let has_list=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"));
+    if !has_list{return None;}
+    let mut height=0;
+    for component in entries{
+        let s=component.settings();
+        let n=|key:&str,default:i32,min:i32,max:i32| s.get(key).and_then(Value::as_i64).unwrap_or(i64::from(default)).clamp(i64::from(min),i64::from(max)) as i32;
+        let b=|key:&str,default:bool|s.get(key).and_then(Value::as_bool).unwrap_or(default);
+        height+=match component.kind(){
+            "splits"|"subsplits"=>{
+                let total=n("total",if component.kind()=="subsplits"{8}else{10},1,200);let row=n("height",32,16,100);
+                let header=if b("columnLabels",false){22}else{0};
+                let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
+                total*row+header+separator
+            },
+            "timer"=>n("height",72,30,180),
+            "detailed"=>n("height",120,65,260).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
+            other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"previous"|"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
+        };
+    }
+    Some(height.clamp(44,if geometry.screen_height>44{geometry.screen_height}else{i32::MAX}))
+}
+fn make_preview(app:AppHandle,session:u32,parent:&gtk::ApplicationWindow,original:&[LayoutComponent],geometry:PreviewGeometry)->Preview {
     let revision=Cell::new(0u64);
+    let baseline=parent.size();
+    let last=Cell::new(preview_height(original,&geometry));
+    let parent=parent.downgrade();
     Rc::new(move|entries|{
         let next=revision.get()+1;revision.set(next);
+        let height=preview_height(entries,&geometry);
+        if height!=last.replace(height){
+            if let Some(parent)=parent.upgrade(){
+                let (width,_)=parent.size();
+                parent.resize(width,height.unwrap_or(baseline.1));
+            }
+        }
         let _=app.emit_to("main","layout-preview",LayoutPreview{
             session,revision:next,components:entries.to_vec(),
         });
@@ -250,7 +294,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     // Only offered components are currently renderable. The plus menu is native GTK.
     let menu = gtk::Menu::new();
     for (category,kinds) in [
-        ("Timer", &["detailed","timer"][..]), ("List", &["splits"][..]),
+        ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
         ("Information", &["title","previous","sum"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
@@ -349,6 +393,8 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     let d = dialog.downgrade(); ok.connect_clicked(move |_| { if let Some(d) = d.upgrade() { d.response(gtk::ResponseType::Ok); } });
     let d = dialog.downgrade(); cancel.connect_clicked(move |_| { if let Some(d) = d.upgrade() { d.response(gtk::ResponseType::Cancel); } });
 
+    let original_size=parent.size();
+    let original_parent=parent.downgrade();
     let sender = Rc::new(RefCell::new(Some(send)));
     let response_sender = sender.clone();
     let c=closed.clone();
@@ -360,11 +406,14 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
             }
         } else { None };
         c.set(true);
+        if result.is_none(){if let Some(p)=original_parent.upgrade(){p.resize(original_size.0,original_size.1);}}
         if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(result); }
         d.hide();
         let d = d.clone(); glib::idle_add_local_once(move || unsafe { d.destroy() });
     });
+    let restore_parent=parent.downgrade();
     dialog.connect_destroy(move |_| {
+        if !closed.get(){if let Some(p)=restore_parent.upgrade(){p.resize(original_size.0,original_size.1);}}
         closed.set(true);
         crate::native_ui::finish_modal_editor();
         if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }
@@ -375,7 +424,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     tree.grab_focus();
 }
 #[tauri::command]
-pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, session:u32) -> Result<Option<Vec<LayoutComponent>>, String> {
+pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, session:u32, geometry:Option<PreviewGeometry>) -> Result<Option<Vec<LayoutComponent>>, String> {
     if components.is_empty() || components.len() > MAX_COMPONENTS { return Err("Choose between 1 and 128 layout components.".into()); }
     let (send, receive) = futures_channel::oneshot::channel();
     let handle = app.clone();
@@ -383,7 +432,7 @@ pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>
         let Some(window) = handle.get_webview_window("main") else { let _ = send.send(None); return; };
         let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
         if !crate::native_ui::begin_modal_editor() { let _ = send.send(None); return; }
-        let preview=make_preview(handle.clone(),session);
+        let preview=make_preview(handle.clone(),session,&parent,&components,geometry.unwrap_or_default());
         make_editor(&parent, components, schemas, preview, send);
     }).map_err(|e| e.to_string())?;
     receive.await.map_err(|_| "Layout Editor closed unexpectedly.".into())
@@ -416,4 +465,19 @@ mod tests {
         assert!(import_lsl("<Run/>").is_err());
         assert!(import_lsl("<Layout><Components/></Layout>").is_err());
     }
+    #[test]
+    fn splits_and_subsplits_have_distinct_legacy_kinds() {
+        assert_eq!(legacy_kind("Components/LiveSplit.SubSplits.dll").0,"subsplits");
+        assert_eq!(legacy_kind("Components/LiveSplit.Splits.dll").0,"splits");
+    }
+    #[test]
+    fn native_preview_reserves_requested_rows_and_fixed_components() {
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:[("title".to_string(),50)].into_iter().collect()};
+        let mut entries=vec![LayoutComponent::new("title"),LayoutComponent::new("subsplits"),LayoutComponent::new("timer")];
+        assert_eq!(preview_height(&entries,&geometry),Some(50+8*32+1+72));
+        entries[1].set_settings(json!({"total":12,"height":32,"columnLabels":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry),Some(50+12*32+22+1+72));
+        assert_eq!(preview_height(&entries,&PreviewGeometry{enabled:false,..geometry}),None);
+    }
+
 }

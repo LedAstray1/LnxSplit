@@ -10,11 +10,20 @@ const format=options(["compact","1"],["seconds","01"],["minutes","0:01"],["minut
 const fractions=options(["0","Seconds"],["1",".2"],["2",".23"],["3",".234"]);
 const accuracy=options(["0","Seconds"],["1","Tenths"],["2","Hundredths"],["3","Milliseconds"]);
 const backgrounds=options(["plain","Plain"],["vertical","Vertical Gradient"],["horizontal","Horizontal Gradient"],["transparent","Transparent"]);
+// All fill selectors share one labelled row. Hidden swatches retain their values.
+export function backgroundRow(label,mode,first,second){
+ const inlineGroup=label;
+ return [
+  {...first,inlineGroup,visibleWhen:[mode.key,"!transparent"]},
+  {...second,inlineGroup,visibleWhen:[mode.key,"two-colors"]},
+  {...mode,inlineGroup}
+ ];
+}
+export function fieldVisible(f,values){return fieldEnabled({depends:f.visibleWhen},values);}
 export function timerSchema(kind,comparisons=[],size=62){
  const detailed=kind==="detailed";
  const choices=options(["current","Current Comparison"],...Array.from(new Set(["Personal Best","Best Segments",...comparisons])).map(s=>[s,s]));
- const base=[color("backgroundColor","Background Color","#202020",{depends:["backgroundMode","!transparent"]}),select("backgroundMode","Background Type","plain",backgrounds),
- color("backgroundColor2","Second Color","#303030",{depends:["backgroundMode","gradient"]}),
+ const base=[...backgroundRow("Background Color",select("backgroundMode","Background Type","plain",backgrounds),color("backgroundColor","Background Color","#202020"),color("backgroundColor2","Second Color","#303030")),
  select("method","Timing Method","current",options(["current","Current Timing Method"],["RealTime","Real Time"],["GameTime","Game Time"]))];
  const main=[check("overrideColor","Override Layout Settings",false),color("timerColor","Color","#a8a8a8",{depends:["overrideColor",true]}),
  check("gradient","Show Gradient",true),...(!detailed?[check("center","Align to Center",false)]:[]),
@@ -44,6 +53,7 @@ export function timerSettings(kind,raw={},size=62,comparisons=[]){
 export function fieldEnabled(f,values){
  if(!f.depends)return true;
  const [key,value]=f.depends,v=values[key];
+ if(value==="two-colors")return ["alternating","vertical","horizontal"].includes(v);
  if(value==="gradient")return v==="vertical"||v==="horizontal";
  if(value==="!transparent")return v!=="transparent";
  return v===value;
