@@ -2,7 +2,8 @@
 name = "lnxsplit"
 version = "0.1.0"
 edition = "2021"
-description = "Independent Linux speedrun timer based on livesplit-core"
+description = "Linux speedrun timer aiming to bring LiveSplit functionality to Linux"
+license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
