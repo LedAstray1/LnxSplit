@@ -1,4 +1,5 @@
 import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {possibleTimeSaveSchema,possibleTimeSaveSettings,possibleTimeSaveHeight,possibleTimeSave} from "./possible-time-save-model.js";
 import {deltaSchema,deltaSettings,deltaHeight,deltaComponent} from "./delta-model.js";
 import {currentComparisonSchema,currentComparisonSettings,currentComparisonHeight,currentComparison} from "./current-comparison-model.js";
 import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,comparisonTime} from "./comparison-time-model.js";
@@ -6,7 +7,7 @@ import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTim
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,formatTime,delta,parseTime} from "./preview-engine.js";
 import {RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
-import {COMPONENT_GROUPS,componentLabel,normalizeLayout,visibleComponents,moveComponent,supported,parseLegacyLayout} from "./layout-model.js";
+import {COMPONENT_GROUPS,componentLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs} from "./layout-edit-session.js";
 const $=id=>document.getElementById(id);
@@ -62,6 +63,13 @@ function applyVisibility(){
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
      el.classList.toggle("two-rows",c.twoRows);el.style.height=comparisonTimeHeight(c,settings)+"px";
      el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
+     el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
+   }
+   if(m.kind==="possibleTimeSave"){
+     const c=m.settings=possibleTimeSaveSettings(m.spec.settings,settings),el=m.el;
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=possibleTimeSaveHeight(c,settings)+"px";
+     el.querySelector(".lc-possible-time-save-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="delta"){
@@ -157,7 +165,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta");
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave");
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -424,6 +432,7 @@ function render(v){
    }
    else if(isSplitList(kind))renderSplits(m,v,rowKey);
    else if(kind==="comparisonTime"){const result=comparisonTime(v,m.settings);q(".lc-comparison-time-label").textContent=result.label;q(".lc-value").textContent=result.text;}
+   else if(kind==="possibleTimeSave"){const result=possibleTimeSave(v,m.settings);q(".lc-possible-time-save-label").textContent=result.label;q(".lc-value").textContent=result.text;}
    else if(kind==="delta"){const result=deltaComponent(v,m.settings);q(".lc-delta-label").textContent=result.label;const value=q(".lc-value");value.textContent=result.text;value.style.color=deltaColor(result.value,result.prior,settings);}
    else if(kind==="currentComparison"){const result=currentComparison(v);q(".lc-current-comparison-label").textContent=result.label;q(".lc-current-comparison-value").textContent=result.text;}
    else if(kind==="previous"){q(".lc-value").textContent=delta(previous);q(".lc-value").style.color=deltaColor(previous,0,settings);}
@@ -548,9 +557,9 @@ function previewTimerSettings(draft,selected,live,outerGlobal){
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta").map(([c,i])=>[i,c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave").map(([c,i])=>[i,c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const update=()=>live(nestedComponents(),globalDraft);
@@ -618,7 +627,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();
@@ -638,7 +647,7 @@ async function editLayout(){
  const remove=button("−","Remove component",()=>{if(draft.length>1){draft.splice(selected,1);selected=Math.min(selected,draft.length-1);draw();live(draft);}});
  const move=to=>{draft=moveComponent(draft,selected,to);selected=to;draw();live(draft);};
  const up=button("↑","Move up",()=>move(selected-1)),down=button("↓","Move down",()=>move(selected+1));
- picker.onchange=()=>{if(picker.value&&draft.length<128){draft.splice(++selected,0,{kind:picker.value});draw();live(draft);}picker.value="";picker.hidden=true;};
+ picker.onchange=()=>{if(picker.value&&draft.length<128){draft=appendComponent(draft,picker.value);selected=draft.length-1;draw();list.lastElementChild?.scrollIntoView({block:"nearest"});live(draft);}picker.value="";picker.hidden=true;};
  toolbar.append(add,picker,remove,up,down);grid.append(toolbar,list);
  function draw(){
    list.replaceChildren(...draft.map((c,i)=>{

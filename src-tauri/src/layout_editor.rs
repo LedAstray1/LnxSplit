@@ -18,6 +18,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("comparisonTime", "Comparison Time"),
     ("currentComparison", "Current Comparison"),
     ("delta", "Delta"),
+    ("possibleTimeSave", "Possible Time Save"),
     ("separator", "Separator"),
     ("blank", "Blank Space"),
 ];
@@ -69,7 +70,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.detailedtimer.dll" => ("detailed", None),
         "livesplit.currentcomparison.dll" => ("currentComparison", None),
         "livesplit.delta.dll" => ("delta", None),
-        "livesplit.possibletimesave.dll" => ("unsupported", Some("Possible Time Save")),
+        "livesplit.possibletimesave.dll" => ("possibleTimeSave", None),
         "livesplit.runprediction.dll" => ("unsupported", Some("Current Pace")),
         "livesplit.text.dll" => ("unsupported", Some("Text")),
         "livesplit.totalplaytime.dll" => ("unsupported", Some("Total Playtime")),
@@ -244,7 +245,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -258,7 +259,7 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"=>metric_height(b("twoRows",false),global,false),
+            "comparisonTime"|"delta"|"possibleTimeSave"=>metric_height(b("twoRows",false),global,false),
             "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
@@ -362,7 +363,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","currentComparison","delta","previous","sum","title"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","sum","title"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -374,7 +375,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
             let t=tree.clone();let s=store.clone();
             item.connect_activate(move |_| {
                 if s.iter_n_children(None)>=MAX_COMPONENTS as i32{return;}
-                let i=selected(&t).map(|i|i+1).unwrap_or_else(||s.iter_n_children(None));
+                let i=s.iter_n_children(None);
                 append(&s,i,&LayoutComponent::new(kind));select(&t,i);
             });
             sub.append(&item);
@@ -563,6 +564,15 @@ mod tests {
         assert_eq!(legacy_kind("Components/LiveSplit.Delta.dll").0,"delta");
         let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("delta")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
+        entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
+    }
+    #[test]
+    fn possible_time_save_import_and_height() {
+        assert_eq!(legacy_kind("Components/LiveSplit.PossibleTimeSave.dll").0,"possibleTimeSave");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("possibleTimeSave")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
