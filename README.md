@@ -1,3 +1,5 @@
+<img width="322" height="408" alt="image" src="https://github.com/user-attachments/assets/35e5dcf9-efe8-4d99-9981-51f7ce9d4a79" />
+
 # LnxSplit
 
 LnxSplit aims to bring the functionality of [LiveSplit](https://github.com/LiveSplit/LiveSplit) to Linux, using [livesplit-core](https://github.com/LiveSplit/livesplit-core).
