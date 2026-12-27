@@ -1,4 +1,5 @@
 import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
+import {deltaSettings,legacyDeltaSettings} from "./delta-model.js";
 import {currentComparisonSettings,legacyCurrentComparisonSettings} from "./current-comparison-model.js";
 import {comparisonTimeSettings,legacyComparisonTimeSettings} from "./comparison-time-model.js";
 import {normalizeSplits,legacySplitsSettings,isSplitList} from "./splits-model.js";
@@ -8,14 +9,14 @@ import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
   ["title","Title"],["splits","Splits"],["subsplits","Subsplits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
-  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["separator","Separator"],["blank","Blank Space"],
+  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["delta","Delta"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
 const defaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
  ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
- ["Information",["comparisonTime","currentComparison","previous","sum","title"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
+ ["Information",["comparisonTime","currentComparison","delta","previous","sum","title"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
 ];
 export const DEFAULTS=Object.freeze({
   ...GLOBAL_DEFAULTS,row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:GLOBAL_DEFAULTS.text,
@@ -57,6 +58,8 @@ export function normalizeLayout(s={}){
     if(c.kind==="splits"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.subsplits.dll")c={...c,kind:"subsplits"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.comparisontime.dll")c={...c,kind:"comparisonTime"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.currentcomparison.dll")c={...c,kind:"currentComparison"};
+    if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.delta.dll")c={...c,kind:"delta"};
+    if(c.kind==="delta")return {...c,settings:deltaSettings({...legacyDeltaSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="currentComparison")return {...c,settings:currentComparisonSettings({...legacyCurrentComparisonSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="comparisonTime")return {...c,settings:comparisonTimeSettings({...legacyComparisonTimeSettings(c.legacyXml),...c.settings},out)};
     if(isSplitList(c.kind))return {...c,settings:normalizeSplits({...legacySplitsSettings(c.legacyXml),...c.settings},out,c.kind)};
@@ -77,7 +80,7 @@ export function moveComponent(list,index,to){
 }
 const dlls=new Map([
  ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","subsplits"],
- ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],
+ ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],["livesplit.delta.dll","delta"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);
 // Browser-only importer, matching the native importer. The original XML,

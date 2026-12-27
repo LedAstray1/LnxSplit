@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {deltaComponent,deltaSchema,deltaSettings,deltaHeight,legacyDeltaFromValues} from "../ui/delta-model.js";
+import {normalizeLayout,COMPONENT_GROUPS,componentLabel} from "../ui/layout-model.js";
+import {PreviewEngine} from "../ui/preview-engine.js";
+import {fieldEnabled,fieldVisible} from "../ui/timer-model.js";
+import {deltaColor} from "../ui/global-layout-model.js";
+import {createLayoutEditSession} from "../ui/layout-edit-session.js";
+
+test("delta holds a completed split and updates live when the current segment loses time",()=>{
+ let now=0;const e=new PreviewEngine(()=>now);
+ e.newRun("Game","Category",["A","B","C"]);
+ [20,45,70].forEach((target,i)=>Object.assign(e.rows[i],{target,best:[18,21,23][i]}));
+ const cfg=deltaSettings();
+ assert.equal(deltaComponent(e.state(),cfg).text,"—");
+ e.action("split");now=12;assert.equal(deltaComponent(e.state(),cfg).text,"—");
+ now=17;e.action("split");
+ assert.deepEqual(deltaComponent(e.state(),cfg),{label:"Delta",value:-3,prior:0,live:false,text:"−3.0"});
+ now=40;assert.equal(deltaComponent(e.state(),cfg).value,-3);
+ now=43;let d=deltaComponent(e.state(),cfg);
+ assert.equal(d.value,-2);assert.equal(d.live,true);assert.equal(deltaColor(d.value,d.prior,{}),"var(--aheadLosing)");
+ now=46;d=deltaComponent(e.state(),cfg);assert.equal(d.text,"+1.0");assert.equal(deltaColor(d.value,d.prior,{}),"var(--behind)");
+ e.action("split");now=68;e.action("split");
+ d=deltaComponent(e.state(),cfg);assert.equal(d.value,-2);assert.equal(d.live,false);
+ e.action("discard");assert.equal(deltaComponent(e.state(),cfg).text,"—");
+});
+test("delta follows current comparison or a fixed comparison; uses game time and ignores missing pairs",()=>{
+ const row=(actual,pb,best)=>({realTime:{actual,comparisons:{"Personal Best":{split:pb},"Best Segments":{split:best}}},gameTime:{actual,comparisons:{"Personal Best":{split:pb},"Best Segments":{split:best}}}});
+ const view={phase:"Running",index:2,method:"GameTime",comparison:"Best Segments",time:40,rows:[{times:row(19,20,18)},{times:row(null,40,38)},{times:row(null,60,58)}]};
+ assert.equal(deltaComponent(view,deltaSettings()).value,1);
+ const fixed=deltaComponent(view,deltaSettings({comparison:"Personal Best"}));
+ assert.equal(fixed.value,-1);assert.equal(fixed.label,"Delta (Personal Best)");
+ assert.equal(deltaComponent(view,deltaSettings({comparison:"Missing"})).text,"—");
+ const noGame={...view,rows:view.rows.map(r=>({...r,times:{...r.times,gameTime:{...r.times.gameTime,actual:null}}})),time:null};
+ assert.equal(deltaComponent(noGame,deltaSettings()).text,"—");
+});
+test("accuracy, minute cutoff, semantic colors and alternate labels",()=>{
+ const view={phase:"Ended",method:"RealTime",comparison:"Personal Best",rows:[{actual:5,target:10.12345}]};
+ const result=raw=>deltaComponent(view,deltaSettings(raw));
+ assert.equal(result({deltaAccuracy:"3"}).text,"−5.123");
+ assert.equal(result({deltaAccuracy:"0"}).text,"−5");
+ const labels={overrideLabel:true,label:"Behind",differentLabelWhenAhead:true,labelWhenAhead:"Ahead"};
+ assert.equal(result(labels).label,"Ahead");
+ assert.equal(result({...labels,overrideLabel:false}).label,"Delta");
+ view.rows[0].actual=75.75;view.rows[0].target=10;
+ assert.equal(result(labels).label,"Behind");
+ assert.equal(result({deltaAccuracy:"2"}).text,"+1:05");
+ assert.equal(result({deltaAccuracy:"2",dropDecimals:false}).text,"+1:05.75");
+});
+test("schema exposes all controls, dependent label entry, and global fonts",()=>{
+ const by=k=>deltaSchema(["Custom"],{text:"#abcdef"}).flatMap(g=>g.fields).find(f=>f.key===k);
+ const cfg=raw=>deltaSettings(raw,{text:"#abcdef"});
+ assert.ok(by("comparison").options.some(([k])=>k==="Custom"));
+ assert.equal(fieldVisible(by("backgroundColor2"),cfg({backgroundMode:"vertical"})),true);
+ assert.equal(fieldVisible(by("backgroundColor2"),cfg({backgroundMode:"plain"})),false);
+ assert.equal(fieldEnabled(by("textColor"),cfg()),false);
+ assert.equal(fieldEnabled(by("differentLabelWhenAhead"),cfg()),false);
+ assert.equal(fieldEnabled(by("labelWhenAhead"),cfg({differentLabelWhenAhead:true})),false);
+ assert.equal(fieldEnabled(by("labelWhenAhead"),cfg({overrideLabel:true,differentLabelWhenAhead:true})),true);
+ assert.equal(cfg().textColor,"#abcdef");
+ assert.equal(deltaHeight(cfg({twoRows:true})),48);
+});
+test("delta is optional, repeatable, persisted, previewed and imported",()=>{
+ assert.ok(COMPONENT_GROUPS.find(([name])=>name==="Information")[1].includes("delta"));
+ assert.ok(!normalizeLayout().components.some(c=>c.kind==="delta"));
+ const l=normalizeLayout({components:[{kind:"unsupported",legacyPath:"Components\\LiveSplit.Delta.dll"},{kind:"delta",settings:{comparison:"Custom",overrideLabel:true,label:"Test"}}]});
+ assert.equal(componentLabel(l.components[0]),"Delta");
+ assert.equal(l.components[0].settings.overrideLabel,false);
+ assert.equal(l.components[1].settings.comparison,"Custom");
+ assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(l))),l);
+ let displayed;const edit=createLayoutEditSession(l,(layout,persist)=>{displayed={layout,persist};});
+ edit.preview([{kind:"delta",settings:{twoRows:true}}]);
+ assert.equal(displayed.layout.components[0].settings.twoRows,true);assert.equal(displayed.persist,false);
+ edit.finish();assert.equal(displayed.layout,l);
+ assert.deepEqual(legacyDeltaFromValues({BackgroundGradient:"Vertical",BackgroundColor:"FF112233",Comparison:"Current Comparison",Display2Rows:"True",DropDecimals:"False",DeltaAccuracy:"Hundredths",OverrideTextColor:"True",TextColor:"FFFFFFFF",OverrideDefaultLabel:"True",DifferentLabelWhenAhead:"True",Label:"Diff",LabelWhenAhead:"Saved"}),{backgroundMode:"vertical",backgroundColor:"#112233FF",comparison:"current",twoRows:true,dropDecimals:false,deltaAccuracy:"2",overrideTextColor:true,textColor:"#FFFFFFFF",overrideLabel:true,differentLabelWhenAhead:true,label:"Diff",labelWhenAhead:"Saved"});
+});

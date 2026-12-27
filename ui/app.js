@@ -1,4 +1,5 @@
 import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {deltaSchema,deltaSettings,deltaHeight,deltaComponent} from "./delta-model.js";
 import {currentComparisonSchema,currentComparisonSettings,currentComparisonHeight,currentComparison} from "./current-comparison-model.js";
 import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,comparisonTime} from "./comparison-time-model.js";
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon} from "./subsplits-model.js";
@@ -62,6 +63,12 @@ function applyVisibility(){
      el.classList.toggle("two-rows",c.twoRows);el.style.height=comparisonTimeHeight(c,settings)+"px";
      el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
+   }
+   if(m.kind==="delta"){
+     const c=m.settings=deltaSettings(m.spec.settings,settings),el=m.el;
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=deltaHeight(c,settings)+"px";
+     el.querySelector(".lc-delta-label").style.color=c.overrideTextColor?c.textColor:"";
    }
    if(m.kind==="currentComparison"){
      const c=m.settings=currentComparisonSettings(m.spec.settings,settings),el=m.el;
@@ -150,7 +157,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison");
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta");
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -417,6 +424,7 @@ function render(v){
    }
    else if(isSplitList(kind))renderSplits(m,v,rowKey);
    else if(kind==="comparisonTime"){const result=comparisonTime(v,m.settings);q(".lc-comparison-time-label").textContent=result.label;q(".lc-value").textContent=result.text;}
+   else if(kind==="delta"){const result=deltaComponent(v,m.settings);q(".lc-delta-label").textContent=result.label;const value=q(".lc-value");value.textContent=result.text;value.style.color=deltaColor(result.value,result.prior,settings);}
    else if(kind==="currentComparison"){const result=currentComparison(v);q(".lc-current-comparison-label").textContent=result.label;q(".lc-current-comparison-value").textContent=result.text;}
    else if(kind==="previous"){q(".lc-value").textContent=delta(previous);q(".lc-value").style.color=deltaColor(previous,0,settings);}
    else if(kind==="sum")q(".lc-value").textContent=sum;
@@ -540,9 +548,9 @@ function previewTimerSettings(draft,selected,live,outerGlobal){
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison").map(([c,i])=>[i,c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta").map(([c,i])=>[i,c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const update=()=>live(nestedComponents(),globalDraft);
@@ -581,6 +589,7 @@ function previewTimerSettings(draft,selected,live,outerGlobal){
        const i=f.kind==="select"?document.createElement("select"):input({check:"checkbox",slider:"range",number:"number",color:"color",font:"text"}[f.kind]||"text",v[f.key]);
        if(f.kind==="select")i.append(...f.options.map(([k,l])=>new Option(l,k)),...(!f.options.some(([k])=>k===v[f.key])?[new Option(v[f.key],v[f.key])]:[]));
        if(f.kind==="check")i.checked=v[f.key];else i.value=f.kind==="color"?v[f.key].slice(0,7):v[f.key];
+       if(f.kind==="text")i.maxLength=200;
        if(f.kind==="slider"||f.kind==="number"){i.min=f.min;i.max=f.max;i.step=1;}
        if(f.inlineGroup){
          let row=inlineRows.get(f.inlineGroup);
@@ -609,7 +618,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();

@@ -51,6 +51,7 @@ export function timerSettings(kind,raw={},size=62,comparisons=[]){
  return result;
 }
 export function fieldEnabled(f,values){
+ if(f.dependsAll&&!f.dependsAll.every(depends=>fieldEnabled({depends},values)))return false;
  if(!f.depends)return true;
  const [key,value]=f.depends,v=values[key];
  if(value==="two-colors")return ["alternating","vertical","horizontal"].includes(v);

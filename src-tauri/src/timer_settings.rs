@@ -15,6 +15,7 @@ struct Field {
     min: Option<f64>, max: Option<f64>,
     #[serde(default,rename="columnOptions")] column_options: ColumnOptions,
     depends: Option<(String,Value)>,
+    #[serde(default,rename="dependsAll")] depends_all: Vec<(String,Value)>,
     #[serde(default,rename="inlineGroup")] inline_group: Option<String>,
     #[serde(default,rename="visibleWhen")] visible_when: Option<(String,Value)>,
     #[serde(default,rename="rowVisibleWhen")] row_visible_when: Option<(String,Value)>,
@@ -115,6 +116,7 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
     let mut controls=Vec::new();
     let mut triggers=HashMap::<String,Trigger>::new();
     let mut dependencies=Vec::<(gtk::Widget,String,Value,bool)>::new();
+    let mut all_dependencies=Vec::<(gtk::Widget,Vec<(String,Value)>)>::new();
     for group in groups {
         let container=gtk::Box::new(gtk::Orientation::Vertical,7);
         if group.label.is_empty(){body.pack_start(&container,false,false,0);}
@@ -162,6 +164,10 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                     let a=w.clone();(w.upcast(),Box::new(move||Value::String(a.active_id().map(|s|s.to_string()).unwrap_or_default())))
                 },
                 "columns"=>columns_editor(field,value,changed.clone()),
+                "text"=>{
+                    let w=gtk::Entry::new();w.set_max_length(200);w.set_text(value.as_str().unwrap_or(""));w.set_hexpand(true);
+                    let a=w.clone();(w.upcast(),Box::new(move||Value::String(gtk::prelude::EntryExt::text(&a).to_string())))
+                },
                 "number"=>{
                     let w=gtk::SpinButton::with_range(field.min.unwrap_or(0.0),field.max.unwrap_or(100.0),1.0);
                     w.set_value(value.as_f64().unwrap_or(0.0));w.set_numeric(true);w.set_digits(0);
@@ -206,6 +212,8 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                     if let Ok(n)=gtk::prelude::EntryExt::text(w).parse::<i32>(){if n>=min&&n<=max{c(k.clone(),Value::from(n));}}
                 });
                 w.connect_value_changed(move|w|changed(key.clone(),Value::from(w.value_as_int())));
+            }else if let Some(w)=widget.downcast_ref::<gtk::Entry>(){
+                gtk::prelude::EditableSignals::connect_changed(w,move|w|changed(key.clone(),Value::String(gtk::prelude::EntryExt::text(w).to_string())));
             }else if let Some(w)=widget.downcast_ref::<gtk::Scale>(){
                 w.connect_value_changed(move|w|changed(key.clone(),Value::from(w.value().round() as i64)));
             }else if let Some(w)=widget.downcast_ref::<gtk::ColorButton>(){
@@ -218,7 +226,7 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                 if columns==2{l.set_line_wrap(true);l.set_max_width_chars(24);l.set_hexpand(true);row.pack_start(&l,true,true,0);}
                 else{l.set_size_request(165,-1);row.pack_start(&l,false,false,0);}
             }
-            let expand=matches!(field.kind.as_str(),"select"|"slider"|"font"|"columns"|"number");
+            let expand=matches!(field.kind.as_str(),"select"|"slider"|"font"|"columns"|"number"|"text");
             if columns==2&&field.kind=="color"{
                 widget.set_size_request(40,-1);
                 row.pack_end(&widget,false,false,0);
@@ -230,6 +238,10 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
             if let Some((key,v))=&field.depends{
                 let target=if field.inline_group.is_some(){widget.clone()}else{row.clone().upcast()};
                 dependencies.push((target,key.clone(),v.clone(),false));
+            }
+            if !field.depends_all.is_empty(){
+                let target=if field.inline_group.is_some(){widget.clone()}else{row.clone().upcast()};
+                all_dependencies.push((target,field.depends_all.clone()));
             }
             if let Some((key,v))=&field.row_visible_when{dependencies.push((row.clone().upcast(),key.clone(),v.clone(),true));}
             if let Some((key,v))=&field.visible_when{
@@ -257,6 +269,22 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
             },
             _=>{},
         }
+    }
+    // A text field can depend on two checkboxes. Re-evaluate both whenever
+    // either changes, preserving the user's stored text while disabled.
+    for (target,conditions) in all_dependencies{
+        let checks:Vec<_>=conditions.iter().filter_map(|(key,value)|match triggers.get(key){
+            Some(Trigger::Check(w))=>Some((w.downgrade(),value.as_bool().unwrap_or(false))),
+            _=>None,
+        }).collect();
+        if checks.len()!=conditions.len(){target.set_sensitive(false);continue;}
+        let t=target.downgrade();
+        let watched=checks.clone();
+        let update=Rc::new(move||{
+            if let Some(t)=t.upgrade(){t.set_sensitive(watched.iter().all(|(w,expected)|w.upgrade().map(|w|w.is_active()==*expected).unwrap_or(false)));}
+        });
+        update();
+        for (w,_) in checks{if let Some(w)=w.upgrade(){let update=update.clone();w.connect_toggled(move |_|update());}}
     }
     (scroll,controls)
 }
