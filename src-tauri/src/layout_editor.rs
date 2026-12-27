@@ -15,6 +15,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("detailed", "Detailed Timer"),
     ("previous", "Previous Segment"),
     ("sum", "Sum of Best"),
+    ("totalPlaytime", "Total Playtime"),
     ("comparisonTime", "Comparison Time"),
     ("currentComparison", "Current Comparison"),
     ("delta", "Delta"),
@@ -87,7 +88,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.possibletimesave.dll" => ("possibleTimeSave", None),
         "livesplit.runprediction.dll" => ("runPrediction", None),
         "livesplit.text.dll" => ("text", None),
-        "livesplit.totalplaytime.dll" => ("unsupported", Some("Total Playtime")),
+        "livesplit.totalplaytime.dll" => ("totalPlaytime", None),
         "pbchance.dll" => ("unsupported", Some("PB Chance")),
         _ => ("unsupported", None),
     }
@@ -265,7 +266,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"text"|"title"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"totalPlaytime"|"text"|"title"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -279,7 +280,7 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"=>metric_height(b("twoRows",false),global,false),
+            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"totalPlaytime"=>metric_height(b("twoRows",false),global,false),
             "title"=>{
                 if let Some(title)=geometry.title.as_ref(){
                     let inherited=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
@@ -402,7 +403,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -661,6 +662,15 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(48));
         let global=json!({"textFontSize":24,"timesFontSize":24}).as_object().unwrap().clone();
         assert_eq!(preview_height(&entries,&geometry,&global),Some(79));
+    }
+    #[test]
+    fn total_playtime_import_and_live_height(){
+        assert_eq!(legacy_kind("Components/LiveSplit.TotalPlaytime.dll").0,"totalPlaytime");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
+        let mut entries=vec![LayoutComponent::new("totalPlaytime")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(44));
+        entries[0].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(48));
     }
     #[test]
     fn title_height_tracks_lines_font_and_icon(){

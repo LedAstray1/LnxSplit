@@ -63,6 +63,7 @@ struct View {
     category: String,
     attempts: u32,
     finished_runs: usize,
+    total_playtime: f64,
     game_icon_id: Option<usize>,
     extended_categories: [String;8],
     time: Option<f64>,
@@ -123,6 +124,7 @@ fn view(engine: &Engine) -> View {
         game: run.game_name().into(),
         category: run.category_name().into(),
         attempts: run.attempt_count(),
+        total_playtime: livesplit_core::analysis::total_playtime::calculate(t).total_seconds(),
         finished_runs: run.attempt_history().iter().filter(|attempt|{
             let time=attempt.time();
             time.real_time.is_some()||time.game_time.is_some()
