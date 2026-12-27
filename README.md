@@ -256,6 +256,17 @@ time, and after finishing it shows the actual final time. Missing times are
 not fabricated. Background, two-row display, independent label/time colors
 and accuracy are configurable. Legacy Run Prediction settings are imported.
 
+### Sum of Best (Information)
+
+Sum of Best displays the sum of best segment times for the active timing
+method, including before an attempt starts. It uses the full label
+Sum of Best Segments when the available width allows it, and Sum of Best
+otherwise. The label adapts to the configured fonts, time precision and window
+width. Background, two-row display, independent text/time color overrides
+and accuracy are configurable; the default accuracy is seconds. Legacy
+Sum of Best settings are imported, and old layouts without settings receive
+the default configuration.
+
 ### Global Layout settings
 
 Open Edit Layout → Layout, or the Layout tab of any component's settings.

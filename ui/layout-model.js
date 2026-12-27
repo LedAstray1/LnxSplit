@@ -1,3 +1,4 @@
+import {sumOfBestSettings,legacySumOfBestSettings} from "./sum-of-best-model.js";
 import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
 import {runPredictionSettings,legacyRunPredictionSettings,predictionLabel} from "./run-prediction-model.js";
 import {previousSegmentSettings,legacyPreviousSegmentSettings} from "./previous-segment-model.js";
@@ -65,6 +66,7 @@ export function normalizeLayout(s={}){
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.delta.dll")c={...c,kind:"delta"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.possibletimesave.dll")c={...c,kind:"possibleTimeSave"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.runprediction.dll")c={...c,kind:"runPrediction"};
+    if(c.kind==="sum")return {...c,settings:sumOfBestSettings({...legacySumOfBestSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="runPrediction")return {...c,settings:runPredictionSettings({...legacyRunPredictionSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="previous")return {...c,settings:previousSegmentSettings({...legacyPreviousSegmentSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="possibleTimeSave")return {...c,settings:possibleTimeSaveSettings({...legacyPossibleTimeSaveSettings(c.legacyXml),...c.settings},out)};

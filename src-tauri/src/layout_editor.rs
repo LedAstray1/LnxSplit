@@ -260,7 +260,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -274,11 +274,11 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"=>metric_height(b("twoRows",false),global,false),
+            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"=>metric_height(b("twoRows",false),global,false),
             "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
-            other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
+            other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
         };
     }
     Some(height.clamp(44,if geometry.screen_height>44{geometry.screen_height}else{i32::MAX}))
@@ -617,6 +617,17 @@ mod tests {
         entries[1].set_settings(json!({"twoRows":true,"comparison":"Balanced PB"}).as_object().unwrap().clone());
         assert_eq!(entries[1].label("Personal Best"),"Current Pace (Balanced PB)");
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
+    }
+    #[test]
+    fn sum_of_best_import_and_live_height() {
+        assert_eq!(legacy_kind("Components/LiveSplit.SumOfBest.dll").0,"sum");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("sum")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(44));
+        entries[0].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(48));
+        let global=json!({"textFontSize":24,"timesFontSize":24}).as_object().unwrap().clone();
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(79));
     }
     #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {
