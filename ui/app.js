@@ -1,3 +1,4 @@
+import {titleSchema,titleSettings,titleFont,titleComponent,titleHeight,previewGameIcon} from "./title-model.js";
 import {textSchema,textSettings,textFont,textHeight,textComponent} from "./text-model.js";
 import {sumOfBestSchema,sumOfBestSettings,sumOfBestHeight,sumOfBest,fitSumOfBestLabel} from "./sum-of-best-model.js";
 import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
@@ -125,7 +126,14 @@ function applyVisibility(){
      el.querySelector(".lc-current-comparison-label").style.color=c.overrideLabelColor?c.labelColor:"";
      el.querySelector(".lc-current-comparison-value").style.color=c.overrideComparisonColor?c.comparisonColor:"";
    }
-   if(m.kind==="title")m.el.querySelector(".lc-attempts").hidden=!settings.attempts;
+   if(m.kind==="title"){
+     const c=m.settings=titleSettings(m.spec.settings,settings),el=m.el,font=titleFont(c,settings,systemFontFamily);
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.style.color=c.overrideColor?c.color:"";
+     el.style.setProperty("--title-font-family",font.family);el.style.setProperty("--title-font-style",font.style);
+     el.style.setProperty("--title-font-weight",font.weight);el.style.setProperty("--title-font-size",font.size+"px");
+     el.style.height=titleHeight(c,settings,view)+"px";
+   }
  });
 }
 function refitSumLabels(){for(const m of mounted)if(m.kind==="sum")fitSumOfBestLabel(m.el.querySelector(".lc-sum-label"));}
@@ -208,7 +216,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="text"||isTimer(c.kind));
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="text"||c.kind==="title"||isTimer(c.kind));
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -431,6 +439,30 @@ function segmentIcon(v){
  if(native&&!iconPending){iconPending=true;invoke("segment_icon",{index:detail.segmentIndex,id}).then(data=>{if(iconKey===key)iconData=data;}).catch(()=>{});}
  return iconData;
 }
+// A separate lazy icon request avoids serializing the game image on each poll.
+let gameIconKey=null,gameIconData=null,gameIconPending=false;
+function gameIcon(v){
+ if(!native)return v.gameIcon||null;
+ const id=v.gameIconId;
+ if(id==null){gameIconKey=null;gameIconData=null;gameIconPending=false;return null;}
+ const key=String(id);
+ if(gameIconKey!==key){gameIconKey=key;gameIconData=null;gameIconPending=false;}
+ if(!gameIconPending){gameIconPending=true;invoke("game_icon",{id}).then(data=>{if(gameIconKey===key)gameIconData=data;}).catch(()=>{});}
+ return gameIconData;
+}
+function renderTitle(m,v){
+ const c=m.settings,el=m.el,result=titleComponent(v,c),q=selector=>el.querySelector(selector);
+ const first=q(".lc-game"),second=q(".lc-category"),counts=q(".lc-attempts"),icon=q(".lc-title-icon");
+ first.textContent=result.first;first.hidden=!result.first;second.textContent=result.second;second.hidden=!result.second;
+ counts.textContent=result.counts;counts.hidden=!result.counts;
+ q(".lc-title-lines").dataset.counts=result.counts;
+ el.dataset.alignment=result.alignment;
+ const url=result.icon?gameIcon(v):null;
+ icon.hidden=!url;
+ if(url&&icon.getAttribute("src")!==url){icon.src=url;icon.onerror=()=>{icon.hidden=true;};}
+ const h=titleHeight(c,settings,v)+"px",changed=el.style.height!==h;el.style.height=h;
+ return changed;
+}
 function setClock(clock,time,fmt,digits,colorValue,phase){
  const [a,b]=timerParts(time,fmt,digits);clock.querySelector(".lc-clock-main").textContent=a;clock.querySelector(".lc-clock-fraction").textContent=b;
  clock.classList.toggle("paused",phase==="Paused");clock.classList.toggle("running",phase==="Running");
@@ -467,9 +499,10 @@ function render(v){
  const last=v.rows.slice(0,v.index??0).findLast(r=>r.actual!=null&&r.target!=null);
  const timerDelta=last?last.actual-last.target:null;
  const rowKey=JSON.stringify([v.rows,v.index,v.phase,v.hasRun]);
+ let titleResized=false;
  for(const m of mounted){
    const {kind,el}=m,q=selector=>el.querySelector(selector);
-   if(kind==="title"){q(".lc-game").textContent=v.game||"Untitled run";q(".lc-category").textContent=v.category;q(".lc-attempts").textContent=v.attempts;}
+   if(kind==="title"){titleResized=renderTitle(m,v)||titleResized;}
    else if(isTimer(kind)){
      if(!v.hasRun){q(".lc-clock-main").textContent=a;q(".lc-clock-fraction").textContent=b;el.classList.toggle("paused",v.phase==="Paused");el.classList.toggle("running",v.phase==="Running");color(el,v.phase==="Paused"?null:timerDelta);el.style.color=timerClockColor({},v.timerDetails?.[v.method==="GameTime"?"gameTime":"realTime"]?.pace,v.phase);}
      else renderTimer(m,v);
@@ -493,7 +526,7 @@ function render(v){
      if(value.textContent!==result.text){value.textContent=result.text;fitSumOfBestLabel(q(".lc-sum-label"));}
    }
  }
- if(initial||categoryChanged&&v.hasRun)syncRunHeight(initial);
+ if(initial||(categoryChanged||titleResized)&&v.hasRun)syncRunHeight(initial);
  syncMouse();
 }
 async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
@@ -605,16 +638,16 @@ async function editRun(fresh){
  dialog(title,[field("Game",game),field("Category",category),field("Splits — one per line",names),...(!fresh?[replaceLabel,paragraph("Renaming keeps history. Save your old splits before replacing the route.")]:[])],()=>perform(fresh||replace.checked?"new_run":"edit_splits",{game:game.value,category:category.value,names:names.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean)}));
 }
 async function openSplits(){if(native){await perform("open_splits");}else{$("file").click();}}
-$("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.customVariables=Object.fromEntries([...doc.querySelectorAll("Metadata > CustomVariables > Variable")].map(n=>[n.getAttribute("name"),n.textContent]).filter(([name])=>name!==null));preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);preview.rows[i].gameBest=parseTime(n.querySelector("BestSegmentTime > GameTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
+$("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.customVariables=Object.fromEntries([...doc.querySelectorAll("Metadata > CustomVariables > Variable")].map(n=>[n.getAttribute("name"),n.textContent]).filter(([name])=>name!==null));preview.metadata={region:doc.querySelector("Metadata > Region")?.textContent||"",platform:doc.querySelector("Metadata > Platform")?.textContent||"",usesEmulator:/^true$/i.test(doc.querySelector("Metadata > Platform")?.getAttribute("usesEmulator")||""),variables:Object.fromEntries([...doc.querySelectorAll("Metadata > Variables > Variable")].map(n=>[n.getAttribute("name"),n.textContent]).filter(([k])=>k!==null))};preview.finishedRuns=[...doc.querySelectorAll("AttemptHistory > Attempt")].filter(n=>["RealTime","GameTime"].some(t=>parseTime(n.querySelector(t)?.textContent)!=null)).length;preview.gameIcon=previewGameIcon(doc.querySelector("GameIcon")?.textContent);preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);preview.rows[i].gameBest=parseTime(n.querySelector("BestSegmentTime > GameTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
 function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
  const panel=document.createElement("dialog");panel.className="timer-settings-preview";const form=document.createElement("form");form.method="dialog";
  const title=document.createElement("h2");title.textContent="Layout Settings";form.append(title);
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="text"?textSchema(settings):kind==="sum"?sumOfBestSchema(settings):kind==="runPrediction"?runPredictionSchema(view?.comparisons,settings):kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="title"?titleSchema(settings):kind==="text"?textSchema(settings):kind==="sum"?sumOfBestSchema(settings):kind==="runPrediction"?runPredictionSchema(view?.comparisons,settings):kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="text").map(([c,i])=>[i,c.kind==="text"?textSettings(c.settings,settings):c.kind==="sum"?sumOfBestSettings(c.settings,settings):c.kind==="runPrediction"?runPredictionSettings(c.settings,settings):c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="text"||c.kind==="title").map(([c,i])=>[i,c.kind==="title"?titleSettings(c.settings,settings):c.kind==="text"?textSettings(c.settings,settings):c.kind==="sum"?sumOfBestSettings(c.settings,settings):c.kind==="runPrediction"?runPredictionSettings(c.settings,settings):c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const update=()=>{const components=nestedComponents();live(components,globalDraft);for(const tab of tabs.children){const i=Number(tab.dataset.index);if(i>=0)tab.textContent=componentLabel(components[i],view?.comparison);}};
@@ -682,7 +715,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),text:textSchema(original),sum:sumOfBestSchema(original),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();

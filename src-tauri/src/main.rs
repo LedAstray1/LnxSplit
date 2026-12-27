@@ -62,6 +62,9 @@ struct View {
     game: String,
     category: String,
     attempts: u32,
+    finished_runs: usize,
+    game_icon_id: Option<usize>,
+    extended_categories: [String;8],
     time: Option<f64>,
     timer_details: TimerDetails,
     index: Option<usize>,
@@ -120,6 +123,12 @@ fn view(engine: &Engine) -> View {
         game: run.game_name().into(),
         category: run.category_name().into(),
         attempts: run.attempt_count(),
+        finished_runs: run.attempt_history().iter().filter(|attempt|{
+            let time=attempt.time();
+            time.real_time.is_some()||time.game_time.is_some()
+        }).count()+(t.current_phase()==TimerPhase::Ended) as usize,
+        game_icon_id: if run.game_icon().is_empty(){None}else{Some(run.game_icon().id())},
+        extended_categories: std::array::from_fn(|mask|run.extended_category_name(mask&1!=0,mask&2!=0,mask&4!=0).to_string()),
         time: seconds(snap.current_time()[m]),
         timer_details,
         index: t.current_split_index(),
@@ -170,14 +179,23 @@ fn segment_icon(engine: State<'_,Shared>,index:usize,id:usize)->Result<Option<St
     let Some(segment)=e.timer.run().segments().get(index)else{return Ok(None);};
     let icon=segment.icon();
     if icon.is_empty()||icon.id()!=id{return Ok(None);}
-    let data=icon.data();
+    Ok(image_data_url(icon.data()))
+}
+fn image_data_url(data:&[u8])->Option<String>{
     let mime=if data.starts_with(b"\x89PNG\r\n\x1a\n"){"image/png"}
         else if data.starts_with(b"\xff\xd8"){"image/jpeg"}
         else if data.starts_with(b"GIF8"){"image/gif"}
         else if data.starts_with(b"BM"){"image/bmp"}
         else if data.starts_with(b"RIFF")&&data.get(8..12)==Some(&b"WEBP"[..]){"image/webp"}
-        else{return Ok(None);};
-    Ok(Some(format!("data:{};base64,{}",mime,gtk::glib::base64_encode(data))))
+        else{return None;};
+    Some(format!("data:{};base64,{}",mime,gtk::glib::base64_encode(data)))
+}
+#[tauri::command]
+fn game_icon(engine:State<'_,Shared>,id:usize)->Result<Option<String>,String>{
+    let e=engine.lock().map_err(|e|e.to_string())?;
+    let icon=e.timer.run().game_icon();
+    if icon.is_empty()||icon.id()!=id{return Ok(None);}
+    Ok(image_data_url(icon.data()))
 }
 #[tauri::command]
 fn state(engine: State<'_, Shared>) -> Result<View, String> {
@@ -337,7 +355,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, game_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }
@@ -375,6 +393,16 @@ mod tests {
         t.set_game_time(TimeSpan::from_seconds(11.0));
         assert_eq!(timer_pace(&t.snapshot(),TimingMethod::GameTime),"behind");
         assert_eq!(t.current_split_index(),Some(0));
+    }
+    #[test]
+    fn title_view_counts_completed_runs_and_extended_categories(){
+        let mut run=Run::new();run.set_game_name("Example");run.set_category_name("Any%");run.push_segment(Segment::new("Finish"));
+        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()};
+        assert_eq!(view(&e).finished_runs,0);
+        assert_eq!(view(&e).extended_categories[0],"Any%");
+        act(&mut e.timer,"split").unwrap();act(&mut e.timer,"split").unwrap();
+        assert_eq!(view(&e).finished_runs,1);
+        act(&mut e.timer,"reset").unwrap();assert_eq!(view(&e).finished_runs,1);
     }
     #[test]
     fn lss_roundtrip() {

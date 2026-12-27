@@ -155,3 +155,20 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .lc-text.two-rows{flex-direction:column;align-items:stretch;justify-content:center;gap:0}
 .lc-text.two-rows:not(.split-text)>span{text-align:center}
 #timer-window:is(.drop-shadows,.text-outlines) .lc-text>span{filter:var(--text-filters,none)}
+
+/* Title: settings govern both name lines, icon and compact counters. */
+#timer-window:not(.empty) .lc-title{display:flex;align-items:center;gap:8px;padding:5px 10px;min-height:0}
+.lc-title-icon{flex:0 0 36px;width:36px;height:36px;object-fit:contain}
+/* The counters occupy only the first row. The category spans the complete
+   title width, regardless of the counters. A matching invisible grid cell
+   keeps the first line geometrically centered when counters are visible. */
+.lc-title-lines{flex:1;min-width:0;overflow:hidden;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start}
+.lc-title-lines .lc-game{grid-column:2;grid-row:1;min-width:0}
+.lc-title-lines .lc-category{grid-column:1/-1;grid-row:2;min-width:0}
+.lc-title[data-alignment=center] .lc-title-lines:not([data-counts=""])::before{content:attr(data-counts);grid-column:1;grid-row:1;visibility:hidden;padding-right:6px;font-family:var(--title-font-family);font-style:var(--title-font-style);font-weight:var(--title-font-weight);font-size:calc(var(--title-font-size)*.8);line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lc-title[data-alignment=left] .lc-title-lines{text-align:left}
+.lc-title[data-alignment=center] .lc-title-lines{text-align:center}
+.lc-title[data-alignment=right] .lc-title-lines{text-align:right}
+#timer-window:not(.empty) .lc-title :is(.lc-game,.lc-category,.lc-attempts){font-family:var(--title-font-family);font-style:var(--title-font-style);font-weight:var(--title-font-weight);font-size:var(--title-font-size);line-height:1.2;color:inherit}
+.lc-title .lc-category{margin-top:2px}
+#timer-window:not(.empty) .lc-title .lc-attempts{position:static;grid-column:3;grid-row:1;justify-self:end;min-width:0;padding-left:6px;font-size:calc(var(--title-font-size)*.8);align-self:start;white-space:nowrap}

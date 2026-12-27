@@ -242,7 +242,11 @@ pub struct PreviewGeometry {
     enabled: bool,
     screen_height: i32,
     heights: std::collections::HashMap<String,i32>,
+    #[serde(default)] title: Option<TitleGeometry>,
 }
+#[derive(Clone,Debug,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct TitleGeometry{has_icon:bool,categories:[bool;8]}
 fn layout_font_pt(global:&GlobalSettings,role:&str,default:f64,max:f64)->f64{
     let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
     let size_key=format!("{}{}",role,if system{"SystemSize"}else{"FontSize"});
@@ -261,7 +265,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"text"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"text"|"title"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -276,6 +280,17 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 total*row+header+separator
             },
             "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"=>metric_height(b("twoRows",false),global,false),
+            "title"=>{
+                if let Some(title)=geometry.title.as_ref(){
+                    let inherited=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
+                    let size=if b("overrideFont",false){s.get("font").and_then(Value::as_str).and_then(|f|f.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok()).filter(|n|n.is_finite()).unwrap_or(12.0).mul_add(4.0/3.0,0.0).clamp(8.0,96.0)}else{inherited};
+                    let mask=(b("showRegion",false) as usize)|((b("showPlatform",false) as usize)*2)|((b("showVariables",true) as usize)*4);
+                    let game=b("showGame",true);let category=b("showCategory",true)&&title.categories[mask];
+                    let lines=if b("singleLine",false){(game||category) as usize}else{game as usize+category as usize};
+                    let icon=if b("showIcon",true)&&title.has_icon{36.0}else{0.0_f64};
+                    ((lines as f64*size*1.2+if lines>1{2.0}else{0.0}).max(size).max(icon)+10.0).ceil().max(28.0) as i32
+                }else{geometry.heights.get("title").copied().unwrap_or(50)}
+            },
             "text"=>{
                 let inherited=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
                 let font=|side:&str|if b(&format!("{}OverrideFont",side),false){
@@ -568,7 +583,7 @@ mod tests {
     #[test]
     fn comparison_time_import_and_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.ComparisonTime.dll").0,"comparisonTime");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("comparisonTime")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+28));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
@@ -577,7 +592,7 @@ mod tests {
     #[test]
     fn current_comparison_import_and_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.CurrentComparison.dll").0,"currentComparison");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("currentComparison")];
         let global=json!({"useSystemFonts":true,"textSystemSize":24,"timesSystemSize":30}).as_object().unwrap().clone();
         assert_eq!(preview_height(&entries,&geometry,&global),Some(72+44));
@@ -587,7 +602,7 @@ mod tests {
     #[test]
     fn delta_import_and_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.Delta.dll").0,"delta");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("delta")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
@@ -596,7 +611,7 @@ mod tests {
     #[test]
     fn possible_time_save_import_and_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.PossibleTimeSave.dll").0,"possibleTimeSave");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("possibleTimeSave")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
@@ -605,7 +620,7 @@ mod tests {
     #[test]
     fn previous_segment_and_separate_custom_font_sizes() {
         assert_eq!(legacy_kind("Components/LiveSplit.PreviousSegment.dll").0,"previous");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("previous")];
         let global=json!({"timerFont":"Sans Bold 36","timerFontSize":48,"textFont":"Sans 12","textFontSize":24,"timesFontSize":24}).as_object().unwrap().clone();
         assert_eq!(preview_height(&entries,&geometry,&global),Some(96+44));
@@ -615,7 +630,7 @@ mod tests {
     #[test]
     fn run_prediction_import_dynamic_name_and_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.RunPrediction.dll").0,"runPrediction");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("runPrediction")];
         assert_eq!(entries[1].label("Personal Best"),"Current Pace");
         assert_eq!(entries[1].label("Best Segments"),"Best Possible Time");
@@ -630,7 +645,7 @@ mod tests {
     #[test]
     fn text_import_and_font_height(){
         assert_eq!(legacy_kind("Components/LiveSplit.Text.dll").0,"text");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("text")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
         entries[1].set_settings(json!({"twoRows":true,"leftOverrideFont":true,"leftFont":"Sans Bold 24"}).as_object().unwrap().clone());
@@ -639,7 +654,7 @@ mod tests {
     #[test]
     fn sum_of_best_import_and_live_height() {
         assert_eq!(legacy_kind("Components/LiveSplit.SumOfBest.dll").0,"sum");
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
         let mut entries=vec![LayoutComponent::new("sum")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(44));
         entries[0].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
@@ -648,8 +663,18 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&global),Some(79));
     }
     #[test]
+    fn title_height_tracks_lines_font_and_icon(){
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:Some(TitleGeometry{has_icon:true,categories:[true;8]})};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("title")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+51));
+        entries[1].set_settings(json!({"singleLine":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+46));
+        entries[1].set_settings(json!({"singleLine":true,"showIcon":false}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+30));
+    }
+    #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {
-        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:[("title".to_string(),50)].into_iter().collect()};
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:[("title".to_string(),50)].into_iter().collect(),title:None};
         let mut entries=vec![LayoutComponent::new("title"),LayoutComponent::new("subsplits"),LayoutComponent::new("timer")];
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(50+8*32+1+72));
         entries[1].set_settings(json!({"total":12,"height":32,"columnLabels":true}).as_object().unwrap().clone());

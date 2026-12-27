@@ -1,3 +1,4 @@
+import {titleSettings,legacyTitleSettings} from "./title-model.js";
 import {textSettings,legacyTextSettings} from "./text-model.js";
 import {sumOfBestSettings,legacySumOfBestSettings} from "./sum-of-best-model.js";
 import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
@@ -68,6 +69,7 @@ export function normalizeLayout(s={}){
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.possibletimesave.dll")c={...c,kind:"possibleTimeSave"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.runprediction.dll")c={...c,kind:"runPrediction"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.text.dll")c={...c,kind:"text"};
+    if(c.kind==="title")return {...c,settings:titleSettings({...legacyTitleSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="text")return {...c,settings:textSettings({...legacyTextSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="sum")return {...c,settings:sumOfBestSettings({...legacySumOfBestSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="runPrediction")return {...c,settings:runPredictionSettings({...legacyRunPredictionSettings(c.legacyXml),...c.settings},out)};

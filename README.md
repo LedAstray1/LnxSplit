@@ -279,6 +279,20 @@ variables); the value remains empty until available. Legacy Text components
 are imported with their supported text, background, color and variable fields;
 original XML, including WinForms-serialized font information, is preserved.
 
+### Title (Information)
+
+Title has its own background, font and color overrides, game/category toggles,
+game icon, finished-run and attempt counts, single-line display and alignment.
+Automatic alignment is left with an icon and centered without it. The native
+category uses livesplit-core's extended category formatting with the selected
+region, platform and variables. The default hides both counters; older layouts
+with the global attempt-count preference keep it. When both counters are enabled,
+the format is finished/attempts. Counters occupy only the first title row,
+leaving the category alignment unchanged. New Title components default to a
+vertical gradient; saved background choices are preserved. The current completed attempt is included before
+reset. The game icon is retrieved lazily, and title height follows line count,
+font and icon. Legacy title settings are imported where representable.
+
 ### Global Layout settings
 
 Open Edit Layout → Layout, or the Layout tab of any component's settings.
