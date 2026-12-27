@@ -2,7 +2,7 @@
 // of truth; a clone is edited and is committed only when the user presses OK.
 use crate::{safe_to_replace, view, Shared, View, catalog_ui::{CatalogUi,Picker}};
 use gtk::{gdk, gdk_pixbuf, glib, prelude::*};
-use livesplit_core::{Run, Segment, TimingMethod, run::Editor, settings::Image as RunImage};
+use livesplit_core::{Run, Segment, TimeSpan, TimingMethod, run::Editor, settings::Image as RunImage};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 use tauri::{AppHandle, Manager, State};
 use futures_channel::oneshot;
@@ -34,7 +34,7 @@ impl Column{
 
 // GtkTreeSelection selects rows, not cells. Keep cell selection separate from
 // the core editor's segment selection; the last row is the active cell.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CellSelection {
     column: usize,
     rows: Vec<usize>,
@@ -61,6 +61,79 @@ impl CellSelection {
         self.column==column&&self.rows.contains(&row)
     }
     fn active(&self)->Option<usize>{self.rows.last().copied()}
+}
+// Clipboard rows are read in visual order, independently of the active row.
+fn ordered_rows(selection:&CellSelection,len:usize)->Vec<usize>{
+    let mut rows:Vec<_>=selection.rows.iter().copied().filter(|&i|i<len).collect();
+    rows.sort_unstable();rows.dedup();rows
+}
+fn paste_rows(selection:&CellSelection,len:usize,count:usize)->Result<Vec<usize>,String>{
+    let rows=ordered_rows(selection,len);
+    if rows.is_empty()||count==0{return Ok(Vec::new());}
+    if count==1||count==rows.len(){return Ok(rows);}
+    if rows.len()==1{
+        let start=rows[0];
+        if count<=len-start{return Ok((start..start+count).collect());}
+        return Err("The pasted cells would extend beyond the last segment.".into());
+    }
+    Err("Select one starting cell or the same number of cells as the clipboard.".into())
+}
+fn clipboard_lines(text:&str)->Vec<&str>{
+    // A final line ending terminates the last value, not another row.
+    if text.is_empty(){vec![""]}else{text.split_terminator('\n').map(|line|line.strip_suffix('\r').unwrap_or(line)).collect()}
+}
+fn selected_text(tree:&gtk::TreeView,selection:&CellSelection)->Option<String>{
+    let model=tree.model()?;
+    let mut lines=Vec::new();
+    for row in ordered_rows(selection,model.iter_n_children(None).max(0) as usize){
+        let iter=model.iter(&path_for(row))?;
+        let value=model.value(&iter,selection.column as i32).get::<String>().ok()?;
+        lines.push(value);
+    }
+    if lines.is_empty(){return None;}
+    // A final delimiter preserves an empty last cell on multi-row copy.
+    if lines.len()==1{lines.pop()}else{Some(lines.join("\n")+"\n")}
+}
+enum PasteValue { Name(String), Time(Option<TimeSpan>), Icon(RunImage) }
+fn prepare_text_paste(column:&Column,selection:&CellSelection,len:usize,text:&str)->Result<Vec<(usize,PasteValue)>,String>{
+    let lines=clipboard_lines(text);
+    let rows=paste_rows(selection,len,lines.len())?;
+    rows.into_iter().enumerate().map(|(i,row)|{
+        let text=lines[if lines.len()==1{0}else{i}];
+        let value=match column{
+            Column::Name=>PasteValue::Name(text.to_owned()),
+            Column::Icon=>return Err("Select a name or time cell to paste text.".into()),
+            _=>{
+                let text=text.trim();
+                let value=if matches!(text,"—"|"–"|"-"){None}else{
+                    TimeSpan::parse_opt(&text.replace('−',"-")).map_err(|_|format!("Invalid time in clipboard: {text}"))?
+                };
+                PasteValue::Time(value)
+            }
+        };
+        Ok((row,value))
+    }).collect()
+}
+fn apply_paste(e:&mut Editor,column:&Column,values:Vec<(usize,PasteValue)>){
+    let mut rows=Vec::new();
+    for (row,value) in values{
+        if row>=e.run().segments().len(){continue;}
+        e.select_only(row);rows.push(row);
+        let mut segment=e.active_segment();
+        match (column,value){
+            (Column::Name,PasteValue::Name(text))=>segment.set_name(text.as_str()),
+            (Column::Split,PasteValue::Time(time))=>segment.set_split_time(time),
+            (Column::Segment,PasteValue::Time(time))=>segment.set_segment_time(time),
+            (Column::Best,PasteValue::Time(time))=>segment.set_best_segment_time(time),
+            (Column::Comparison(name),PasteValue::Time(time))=>segment.set_comparison_time(name,time),
+            (Column::Icon,PasteValue::Icon(image)) if image.is_empty()=>segment.remove_icon(),
+            (Column::Icon,PasteValue::Icon(image))=>segment.set_icon(image),
+            _=>{}
+        }
+    }
+    if let Some((&first,rest))=rows.split_first(){
+        e.select_only(first);for &row in rest{e.select_additionally(row);}
+    }
 }
 fn has_best_history(e:&Editor,method:TimingMethod,rows:&[usize])->bool{
     rows.iter().any(|&i|e.run().segments().get(i).map(|segment|
@@ -149,12 +222,15 @@ fn file(ui:&Ui,title:&str,pattern:&str)->Option<std::path::PathBuf>{
     d.add_filter(filter);
     let response=d.run();let path=if response==gtk::ResponseType::Accept{d.filename()}else{None};unsafe{d.destroy()};path
 }
-fn pixbuf(image:&RunImage,size:i32)->Option<gdk_pixbuf::Pixbuf>{
+fn original_pixbuf(image:&RunImage)->Option<gdk_pixbuf::Pixbuf>{
     if image.is_empty(){return None;}
     let loader=gdk_pixbuf::PixbufLoader::new();
     if loader.write(image.data()).is_err(){let _=loader.close();return None;}
     if loader.close().is_err(){return None;}
-    let p=loader.pixbuf()?;let w=p.width().max(1);let h=p.height().max(1);
+    loader.pixbuf()
+}
+fn pixbuf(image:&RunImage,size:i32)->Option<gdk_pixbuf::Pixbuf>{
+    let p=original_pixbuf(image)?;let w=p.width().max(1);let h=p.height().max(1);
     let factor=(size as f64/w.max(h) as f64).min(1.0);
     p.scale_simple((w as f64*factor).round().max(1.0) as i32,(h as f64*factor).round().max(1.0) as i32,gdk_pixbuf::InterpType::Bilinear)
 }
@@ -399,6 +475,102 @@ impl Ui {
         {let mut slot=self.editor.borrow_mut();if let Some(e)=slot.as_mut(){f(e);}}
         self.refresh(true);
     }
+    fn copy_cells(&self,tree:&gtk::TreeView,method:TimingMethod,selection:&CellSelection){
+        let clipboard=gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        if selection.column!=0{
+            if let Some(text)=selected_text(tree,selection){clipboard.set_text(&text);}
+            return;
+        }
+        let slot=self.editor.borrow();let Some(e)=slot.as_ref()else{return;};
+        if e.selected_timing_method()!=method{return;}
+        let images:Vec<_>=ordered_rows(selection,e.run().segments().len()).into_iter()
+            .map(|i|e.run().segments()[i].icon()).collect();
+        if images.is_empty(){return;}
+        if images.len()==1{
+            if let Some(picture)=original_pixbuf(images[0]){
+                clipboard.set_image(&picture);return;
+            }
+        }
+        // A multi-image selection (including empty cells) has no standard
+        // image clipboard MIME representation; preserve it losslessly.
+        let data:Vec<_>=images.iter().map(|image|image.data()).collect();
+        if let Ok(json)=serde_json::to_string(&data){clipboard.set_text(&format!("lnxsplit-icons-v1:\n{json}"));}
+    }
+    fn paste_text_cells(self:&Rc<Self>,method:TimingMethod,selection:&CellSelection,text:&str){
+        let prepared={
+            let slot=self.editor.borrow();let Some(e)=slot.as_ref()else{return;};
+            if e.selected_timing_method()!=method{return;}
+            let Some(column)=Column::at(selection.column,e)else{return;};
+            prepare_text_paste(&column,selection,e.run().segments().len(),text).map(|v|{
+                let cleared:Vec<_>=v.iter().filter_map(|(row,value)|matches!(value,PasteValue::Time(None)).then_some(*row)).collect();
+                let warn=matches!(&column,Column::Best)&&has_best_history(e,method,&cleared);
+                (column,v,warn)
+            })
+        };
+        match prepared{
+            Ok((column,values,warn))=>{
+                if warn&&!confirm(self,"Clearing Best Segment can remove segment history entries. If a Personal Best time exists, the best time may be restored from it. Continue?"){return;}
+                self.mutate(|e|if e.selected_timing_method()==method{apply_paste(e,&column,values);});
+            }
+            Err(message)=>error(self,&message)
+        }
+    }
+    fn paste_icons(self:&Rc<Self>,method:TimingMethod,selection:&CellSelection,images:Vec<Vec<u8>>){
+        if images.is_empty(){return;}
+        let prepared={
+            let slot=self.editor.borrow();let Some(e)=slot.as_ref()else{return;};
+            if e.selected_timing_method()!=method{return;}
+            paste_rows(selection,e.run().segments().len(),images.len()).and_then(|rows|{
+                let images=images.into_iter().map(|data|{
+                    if data.len()>16*1024*1024{return Err("Clipboard image exceeds 16 MiB.".to_owned());}
+                    let image=RunImage::new(&data);
+                    if !data.is_empty()&&original_pixbuf(&image).is_none(){return Err("Invalid image in clipboard.".to_owned());}
+                    Ok(image)
+                }).collect::<Result<Vec<_>,String>>()?;
+                Ok(rows.into_iter().enumerate().map(|(i,row)|{
+                    (row,PasteValue::Icon(images[if images.len()==1{0}else{i}].clone()))
+                }).collect::<Vec<_>>())
+            })
+        };
+        match prepared{
+            Ok(values)=>self.mutate(|e|if e.selected_timing_method()==method{apply_paste(e,&Column::Icon,values);}),
+            Err(message)=>error(self,&message)
+        }
+    }
+    fn paste_cells(self:&Rc<Self>,method:TimingMethod,selection:CellSelection){
+        let clipboard=gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        let weak=Rc::downgrade(self);
+        // The GTK request is asynchronous: do not retain the editor or
+        // mutate a different selection if the user changed tabs/cells.
+        clipboard.request_text(move|clipboard,text|{
+            let Some(ui)=weak.upgrade()else{return;};
+            if *ui.selection.borrow()!=selection{return;}
+            if selection.column!=0{
+                if let Some(text)=text{
+                    if !text.starts_with("lnxsplit-icons-v1:\n"){ui.paste_text_cells(method,&selection,text);}
+                }
+                return;
+            }
+            if let Some(json)=text.and_then(|s|s.strip_prefix("lnxsplit-icons-v1:\n")){
+                match serde_json::from_str::<Vec<Vec<u8>>>(json){
+                    Ok(images)=>ui.paste_icons(method,&selection,images),
+                    Err(_)=>error(&ui,"Invalid icon data in clipboard.")
+                }
+                return;
+            }
+            let weak=Rc::downgrade(&ui);
+            clipboard.request_image(move|_,image|{
+                let Some(ui)=weak.upgrade()else{return;};
+                if *ui.selection.borrow()!=selection{return;}
+                if let Some(image)=image{
+                    match image.save_to_bufferv("png",&[]){
+                        Ok(bytes)=>ui.paste_icons(method,&selection,vec![bytes]),
+                        Err(_)=>error(&ui,"Could not read the clipboard image.")
+                    }
+                }
+            });
+        });
+    }
     fn clean(self:&Rc<Self>){
         let mut found=0;let mut removed=0;
         self.updating.set(true);
@@ -443,7 +615,7 @@ fn popup_choices(parent:&gtk::Button,ui:&Rc<Ui>,actions:Vec<(&str,Box<dyn Fn(&Rc
     popover.connect_closed(|p|{let p=p.clone();glib::idle_add_local_once(move||unsafe{p.destroy()});});
     popover.show_all();popover.popup();
 }
-fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<Option<Run>>,engine:Shared){
+fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<Option<Run>>,engine:Shared,app:AppHandle){
     let state=editor.state();
     let dialog=gtk::Dialog::builder().title("Splits Editor").transient_for(parent).modal(true).destroy_with_parent(true).default_width(900).default_height(580).resizable(true).build();
     dialog.add_button("Cancel",gtk::ResponseType::Cancel);dialog.add_button("OK",gtk::ResponseType::Ok);
@@ -459,7 +631,7 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     grid.attach(&label("Game Name"),0,0,1,1);grid.attach(&game_picker.widget,1,0,3,1);
     grid.attach(&label("Run Category"),0,1,1,1);grid.attach(&category_picker.widget,1,1,3,1);
     add_field(&grid,"Start Timer at",&offset,2,0);add_field(&grid,"Attempts",&attempts,2,2);
-    let auto_panel=crate::autosplitter_ui::Panel::new(&dialog,engine);
+    let auto_panel=crate::autosplitter_ui::Panel::new(&dialog,engine,app);
     grid.attach(&auto_panel.widget,0,3,4,1);
     let catalog=CatalogUi::connect(&dialog,game_picker,category_picker,auto_panel);
     let body=gtk::Box::new(gtk::Orientation::Horizontal,10);body.set_vexpand(true);root.pack_start(&body,true,true,0);
@@ -529,6 +701,14 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
             if !tree.has_focus(){return glib::Propagation::Proceed;}
             let Some(ui)=weak.upgrade()else{return glib::Propagation::Proceed;};
             let selection=ui.selection.borrow().clone();
+            if event.state().contains(gdk::ModifierType::CONTROL_MASK)&&
+                !event.state().intersects(gdk::ModifierType::MOD1_MASK|gdk::ModifierType::SUPER_MASK|gdk::ModifierType::META_MASK){
+                match event.keyval(){
+                    key::c|key::C=>{ui.copy_cells(tree,method,&selection);return glib::Propagation::Stop;}
+                    key::v|key::V=>{ui.paste_cells(method,selection);return glib::Propagation::Stop;}
+                    _=>{}
+                }
+            }
             if event.keyval()==key::Delete{
                 // This handler is only active when the table itself has focus;
                 // Delete inside an inline GtkEntry still edits its text normally.
@@ -653,7 +833,7 @@ pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<O
         let Some(win)=handle.get_webview_window("main")else{let _=send.send(None);return;};
         let Ok(parent)=win.gtk_window()else{let _=send.send(None);return;};
         if !crate::native_ui::begin_modal_editor(){let _=send.send(None);return;}
-        build(&parent,editor,send,shared);
+        build(&parent,editor,send,shared,handle.clone());
     });
     let result=if let Err(e)=scheduled{Err(e.to_string())}else{receive.await.map_err(|_|"Splits editor closed unexpectedly.".to_string())};
     let mut e=engine.lock().map_err(|e|e.to_string())?;e.editing=false;
@@ -663,7 +843,7 @@ pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<O
     e.timer.set_run(run).map_err(|_|"Invalid run.".to_string())?;
     e.timer.set_current_timing_method(method);
     if e.timer.set_current_comparison(comparison.as_str()).is_err(){let _=e.timer.set_current_comparison("Personal Best");}
-    if !e.has_run{e.path=None;}e.has_run=true;
+    if !e.has_run{e.path=None;crate::recent_splits::remember(None);}e.has_run=true;
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     crate::autosplitter::restore(engine.inner().clone(),game);
     Ok(Some(result))
@@ -691,6 +871,44 @@ mod tests {
         selected.choose(1,2,false,true);
         assert_eq!(selected.rows,vec![1]);
         assert_ne!(selected.column,0);
+    }
+    #[test]
+    fn clipboard_rows_are_ordered_and_preserve_empty_cells(){
+        let mut selection=CellSelection::default();
+        selection.choose(4,1,false,false);selection.choose(2,1,false,true);
+        assert_eq!(ordered_rows(&selection,6),vec![2,4]);
+        assert_eq!(paste_rows(&selection,6,1).unwrap(),vec![2,4]);
+        assert_eq!(paste_rows(&selection,6,2).unwrap(),vec![2,4]);
+        assert!(paste_rows(&selection,6,3).is_err());
+        selection.choose(2,1,false,false);
+        assert_eq!(paste_rows(&selection,6,3).unwrap(),vec![2,3,4]);
+        assert!(paste_rows(&selection,6,5).is_err());
+        assert_eq!(clipboard_lines("A\r\nB\r\n"),vec!["A","B"]);
+        assert_eq!(clipboard_lines("A\n\n"),vec!["A",""]);
+        assert_eq!(clipboard_lines(""),vec![""]);
+    }
+    #[test]
+    fn clipboard_paste_uses_core_and_validates_entire_batch(){
+        let mut run=Run::new();
+        for name in ["A","B","C"]{run.push_segment(Segment::new(name));}
+        let mut e=Editor::new(run).unwrap();
+        let mut selection=CellSelection::default();selection.choose(0,1,false,false);
+        let values=prepare_text_paste(&Column::Name,&selection,3,"First\nSecond\n").unwrap();
+        apply_paste(&mut e,&Column::Name,values);
+        assert_eq!(e.run().segments()[0].name(),"First");
+        assert_eq!(e.run().segments()[1].name(),"Second");
+        assert_eq!(e.run().segments()[2].name(),"C");
+        selection.choose(0,2,false,false);
+        assert!(prepare_text_paste(&Column::Split,&selection,3,"10.123\ninvalid").is_err());
+        assert!(e.run().segments()[0].split_time()[TimingMethod::RealTime].is_none());
+        let values=prepare_text_paste(&Column::Split,&selection,3,"10.123\n20.456").unwrap();
+        apply_paste(&mut e,&Column::Split,values);
+        assert_eq!(e.run().segments()[0].split_time()[TimingMethod::RealTime],TimeSpan::parse_opt("10.123").unwrap());
+        assert_eq!(e.run().segments()[1].split_time()[TimingMethod::RealTime],TimeSpan::parse_opt("20.456").unwrap());
+        selection.choose(0,1,false,false);selection.choose(2,1,true,false);
+        let values=prepare_text_paste(&Column::Name,&selection,3,"Same").unwrap();
+        apply_paste(&mut e,&Column::Name,values);
+        assert!(e.run().segments().iter().all(|s|s.name()=="Same"));
     }
     #[test]
     fn clear_cells_removes_names_and_times_in_selected_column_only(){

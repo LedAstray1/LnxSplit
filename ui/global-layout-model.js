@@ -22,12 +22,12 @@ const fontFields=(role,label)=>[
  f(role+"SystemSize","Size","number",{min:6,max:role==="timer"?72:30,inlineGroup:label,visibleWhen:["useSystemFonts",true]})
 ];
 const slider=(k,l,min,max,depends)=>f(k,l,"slider",{min,max,depends});
-export function globalLayoutSchema(){
+export function globalLayoutSchema(opaqueWindow=false){
  const mode=f("backgroundMode","Fill","select",{options:[["plain","Solid Color"],["vertical","Vertical Gradient"],["horizontal","Horizontal Gradient"]]});
  const bg=backgroundRow("Color",mode,color("base","Color"),color("base2","Second Color"));
  return [
   {label:"Background",fields:bg},
-  {label:"",fields:[slider("opacity","Opacity",10,100)]},
+  {label:"",fields:[{...slider("opacity",opaqueWindow?"Opacity (Wayland only)":"Opacity",10,100),disabled:opaqueWindow}]},
   {label:"Fonts",fields:[check("useSystemFonts","Use System Fonts"),...fontFields("timer","Timer"),...fontFields("times","Times"),...fontFields("text","Text"),check("antiAliasing","Anti-Aliasing"),check("dropShadows","Drop Shadows")]},
   {label:"Colors",columns:2,fields:[
    color("bestSegment","Best Segment"),check("rainbowBest","Use Rainbow Best Segment Color"),
@@ -37,7 +37,7 @@ export function globalLayoutSchema(){
    color("behind","Behind (Losing Time)"),color("thinSeparators","Thin Separators"),
    color("text","Text"),color("separators","Separators"),color("textOutlines","Text Outlines"),color("shadows","Shadows")
   ]},
-  {label:"",fields:[check("showBestSegments","Show Best Segments"),check("alwaysOnTop","Always on Top"),check("ignoreMouse","Ignore Mouse While Running and Not In Focus")]}
+  {label:"",fields:[check("showBestSegments","Show Best Segments"),check("ignoreMouse","Ignore Mouse While Running and Not In Focus")]}
  ];
 }
 export function globalLayoutSettings(raw={}){
@@ -57,9 +57,11 @@ export function globalLayoutSettings(raw={}){
    f.kind==="font"?typeof v==="string"&&v.length>0&&v.length<200?v:f.value:
    f.options.some(([k])=>k===v)?v:f.value;
  }
+ // Retain the old value solely for one-time migration to application settings.
+ if(typeof raw.alwaysOnTop==="boolean")out.alwaysOnTop=raw.alwaysOnTop;
  return out;
 }
-export const layoutOpacity=layout=>Math.max(10,Math.min(100,Number.isFinite(layout?.opacity)?layout.opacity:100))/100;
+export const layoutOpacity=(layout,opaqueWindow=false)=>opaqueWindow?1:Math.max(10,Math.min(100,Number.isFinite(layout?.opacity)?layout.opacity:100))/100;
 // Parse a Pango font description into inherited web styles. Component timer
 // height still controls the actual clock size; the chosen family and style apply.
 export function fontProperties(font){

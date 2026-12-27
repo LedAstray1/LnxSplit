@@ -1,3 +1,4 @@
+import {HOTKEY_ACTIONS,defaultPreferences,eventChord,displayChord,actionForChord,refreshInterval,duplicateBinding} from "./settings-model.js";
 import {titleSchema,titleSettings,titleFont,titleComponent,titleHeight,previewGameIcon} from "./title-model.js";
 import {textSchema,textSettings,textFont,textHeight,textComponent} from "./text-model.js";
 import {graphSchema,graphSettings,graphHeight,graphState,graphRequest} from "./graph-model.js";
@@ -16,19 +17,21 @@ import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,compari
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon,detailedTimerAnnotations} from "./subsplits-model.js";
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,parseTime} from "./preview-engine.js";
-import {RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
+import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
 import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs} from "./layout-edit-session.js";
 const $=id=>document.getElementById(id);
 const native=!!window.__TAURI__;
+const opaqueWindow=native&&window.__LNXSPLIT_OPAQUE_WINDOW__===true;
 const invoke=native?window.__TAURI__.core.invoke:null;
 const win=native?window.__TAURI__.window.getCurrentWindow():null;
 const preview=native?null:new PreviewEngine();
 const worldRecords=createWorldRecordCache(native?(path,params)=>invoke("speedrun_get",{path,params}):browserSpeedrunGet);
-let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},noticeTimer,nativeEditorOpen=false;
+let revision=0;let settings=normalizeLayout(),view=null,busy=false,polling=false,menuPos={x:0,y:0},noticeTimer,nativeEditorOpen=false,resetDialogOpen=false;
 let mounted=[],mountKey="",layoutSessionId=0;
-let ignoredMouse=false,mouseUnsupported=false,lastWindowAppearance="",waylandTopNotice=false;
+let ignoredMouse=false,mouseUnsupported=false;
+let appPrefs=defaultPreferences(),globalKeys=false,settingsReady=!native;
 let systemFontFamily="system-ui";
 try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
@@ -181,21 +184,6 @@ function syncMouse(){
  if(typeof win.setIgnoreCursorEvents!=="function"){mouseUnsupported=true;ignoredMouse=false;return;}
  win.setIgnoreCursorEvents(next).catch(e=>{ignoredMouse=false;mouseUnsupported=true;notify("Mouse passthrough unavailable: "+e);});
 }
-function syncWindowAppearance(){
- if(!native||nativeEditorOpen)return;
- const key=JSON.stringify([settings.alwaysOnTop]);
- if(key!==lastWindowAppearance){
-  lastWindowAppearance=key;
-  const enabled=settings.alwaysOnTop;
-  if(!enabled)waylandTopNotice=false;
-  invoke("apply_layout_window",{global:{alwaysOnTop:enabled}}).then(result=>{
-   if(enabled&&settings.alwaysOnTop&&result?.alwaysOnTopSupported===false&&!waylandTopNotice){
-     waylandTopNotice=true;notify("Wayland: use your window manager’s Keep Above rule, or launch with GDK_BACKEND=x11.");
-   }
-  }).catch(e=>{if(lastWindowAppearance===key)lastWindowAppearance="";notify(e);});
- }
- syncMouse();
-}
 function applyLayout(persist=true){
  const root=document.documentElement,el=$("timer-window");
  for(const k of ["base","row","alternate","active","text","ahead","behind","aheadLosing","behindGaining","bestSegment","notRunning","personalBest","paused","thinSeparators","separators","textOutlines","shadows"])root.style.setProperty("--"+k,settings[k]);
@@ -210,11 +198,12 @@ function applyLayout(persist=true){
  const flood=$("layout-outline-color");flood.setAttribute("flood-color",effects.color);flood.setAttribute("flood-opacity",String(effects.alpha));
  el.style.setProperty("--text-filters",effects.filter);
  el.style.setProperty("--clock-font-scale",String(timerFontScale(settings)));
- // Render the entire timer onto the transparent window once, including backgrounds and glyphs.
- el.style.opacity=String(layoutOpacity(settings));
+ // On X11 keep the surface opaque, without overwriting the stored layout opacity.
+ root.classList.toggle("opaque-window",opaqueWindow);
+ el.style.opacity=String(layoutOpacity(settings,opaqueWindow));
  applyVisibility();if(view){render(view);syncRunHeight();}
- syncWindowAppearance();
- if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch(e){notify("Could not save Layout: "+e);}
+ syncMouse();
+ if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop"))));}catch(e){notify("Could not save Layout: "+e);}
 }
 async function refreshSystemFont(){
  if(!native||nativeEditorOpen)return;
@@ -226,11 +215,10 @@ async function refreshSystemFont(){
 }
 window.addEventListener("focus",()=>{syncMouse();refreshSystemFont();});window.addEventListener("blur",syncMouse);
 function displayLayout(layout,persist){settings=layout;applyLayout(persist);}
-function logicalSize(size){const LogicalSize=window.__TAURI__.dpi?.LogicalSize??window.__TAURI__.window.LogicalSize;return new LogicalSize(size.width,size.height);}
-function resizeWindow(size){if(!native)return Promise.resolve();return win.setSize(logicalSize(size));}
+function resizeWindow(size){if(!native)return Promise.resolve();return invoke("set_timer_size",{width:Math.round(size.width),height:Math.round(size.height),minWidth:view?.hasRun?220:120});}
 // Serialize resize requests: a rapid series of spin-button changes, including
 // Cancel, must leave the window at the most recently requested geometry.
-let pendingSize=null,activeSize=null,resizing=false,lastRequestedHeight=null;
+let pendingSize=null,activeSize=null,resizing=false,lastRequestedHeight=null,lastRunWidth=RUN_SIZE.width;
 async function queueWindowResize(size,initial=false){
  if(!native)return;
  pendingSize={size,initial:initial||pendingSize?.initial||false};
@@ -239,7 +227,6 @@ async function queueWindowResize(size,initial=false){
  try{
    while(pendingSize){
      const next=pendingSize;pendingSize=null;activeSize=next.size;
-     if(next.initial)try{await win.setMinSize(logicalSize({width:220,height:44}));}catch(e){notify(e);}
      await resizeWindow(next.size);
    }
  }catch(e){lastRequestedHeight=null;notify(e);}
@@ -249,7 +236,7 @@ function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
  const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="graph"||c.kind==="text"||c.kind==="title"||isTimer(c.kind));
- if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
+ if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize({...RUN_SIZE,width:lastRunWidth},true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
  const height=Number.isFinite(available)&&available>44?Math.min(targetHeight,available):targetHeight;
@@ -257,7 +244,7 @@ function syncRunHeight(initial=false){
  lastRequestedHeight=height;
  // The initial compact window expands to the usual width; setting edits
  // preserve the current width even while the height changes.
- const width=initial?RUN_SIZE.width:pendingSize?.size.width??activeSize?.width??window.innerWidth;
+ const width=initial?lastRunWidth:pendingSize?.size.width??activeSize?.width??window.innerWidth;
  queueWindowResize({width,height},initial);
 }
 function color(el,d){el.classList.toggle("ahead",d!=null&&d<0);el.classList.toggle("behind",d!=null&&d>0);}
@@ -327,7 +314,7 @@ function fitSplitColumns(m,c){
  const grid=splitGrid(widths);if(m.columnGrid===grid)return;m.columnGrid=grid;el.style.setProperty("--split-grid",grid);
 }
 function createSplitRow(r,i,v,c,entry=null){
- const row=document.createElement("div"),active=(entry?.activeIndex??i)===v.index&&v.phase!=="Ended",position=active?"Current":v.index!=null&&i<v.index?"Before":"After";
+ const row=document.createElement("div"),active=i!=null&&v.index!=null&&(entry?.activeIndex??i)===v.index&&v.phase!=="Ended",position=active?"Current":v.index!=null&&i<v.index?"Before":"After";
  row.className="split"+(i%2?" alternate":"")+(active?" current":"")+(c.twoRows?" two-rows":"");
  row.style.height=c.height+"px";
  if(c.thinSeparators)row.classList.add("thin-separator");
@@ -452,7 +439,8 @@ function configureTimer(m){
    el.style.height=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";setupClock(clock,c.height-10,c.decimalSize,c.gradient);
    el.classList.toggle("clock-centered",c.center);
  }else{
-   el.style.minHeight=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";
+   // Reserve the same height before and during the run, regardless of annotations.
+   el.style.height=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";
    setupClock(clock,Math.max(25,(c.height-22)*(1-c.segmentSize/100)),c.decimalSize,c.gradient);
    const segment=el.querySelector(".lc-segment-clock");setupClock(segment,Math.max(16,(c.height-22)*c.segmentSize/100),c.segmentDecimalSize,c.segmentGradient);
    const name=el.querySelector(".lc-detailed-name");fontStyle(name,c.nameFont);name.style.color=c.nameColor;
@@ -525,8 +513,12 @@ function renderTimer(m,v){
 function render(v){
  if(!v)return;
  if(settings.rainbowBest)document.documentElement.style.setProperty("--rainbow-gold",`hsl(${(Date.now()/14)%360} 90% 65%)`);
- const wasEmpty=!view?.hasRun,initial=wasEmpty&&v.hasRun,categoryChanged=view?.category!==v.category;view=v;
+ const wasEmpty=!view?.hasRun,initial=wasEmpty&&v.hasRun,closed=!wasEmpty&&!v.hasRun,categoryChanged=view?.category!==v.category;
+ if(closed&&native)lastRunWidth=Math.max(220,pendingSize?.size.width??activeSize?.width??window.innerWidth);
+ view=v;
+ if(native&&typeof v.globalHotkeys==="boolean")globalKeys=v.globalHotkeys;
  if(wasEmpty!==!v.hasRun){applyVisibility();if(!v.hasRun)lastRequestedHeight=null;}
+ if(closed)queueWindowResize(COMPACT_SIZE,true);
  const [a,b]=v.hasRun?timeParts(v.time):compactParts(timeParts(v.time));
  const last=v.rows.slice(0,v.index??0).findLast(r=>r.actual!=null&&r.target!=null);
  const timerDelta=last?last.actual-last.target:null;
@@ -568,9 +560,31 @@ function render(v){
  }
  if(initial||(categoryChanged||titleResized)&&v.hasRun)syncRunHeight(initial);
  syncMouse();
+ if(v.resetPending)maybeConfirmReset();
 }
-async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
-async function perform(fn,params={}){if(busy)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
+async function maybeConfirmReset(){
+ if(resetDialogOpen||nativeEditorOpen||$("editor").open)return;
+ resetDialogOpen=true;hideMenu();revision++;
+ if(native){nativeEditorOpen=true;syncMouse();}
+ try{
+   let result;
+   if(native)result=await invoke("confirm_reset");
+   else{
+     const dialog=$("reset-question");
+     dialog.returnValue="cancel";
+     const choice=await new Promise(resolve=>{dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true});dialog.showModal();});
+     result=preview.resolveReset(choice);
+   }
+   revision++;
+   if(result)render(result);
+ }catch(e){notify(e);}
+ finally{
+   resetDialogOpen=false;
+   if(native){nativeEditorOpen=false;syncMouse();}
+ }
+}
+async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);case "close_splits":return preview.closeRun();default:throw Error("Available in the desktop application only.");}}
+async function perform(fn,params={}){if(busy||resetDialogOpen)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
 const action=name=>perform("action",{name});
 async function refresh(){if(busy||polling)return;polling=true;const ticket=revision;try{const v=await call("state",native?{graphs:mounted.filter(m=>m.kind==="graph").map(m=>graphRequest(m.settings))}:{});if(!busy&&revision===ticket)render(v);}catch(e){if(!view)notify(e);}finally{polling=false;}}
 // The GTK menu lives in Rust. The following tree is for browser preview only.
@@ -582,11 +596,11 @@ function menuModel(){
  const active=!!view&&view.phase!=="NotRunning";
  return [
  branch("Control",[item("Start / Split",()=>action("split"),"F8"),item("Reset",()=>action("reset"),"F9",!active),item("Pause / Resume",()=>action("pause"),"F7",!active||view?.phase==="Ended"),item("Undo Split",()=>action("undo"),"F10",!(view?.index>0)),item("Skip Split",()=>action("skip"),"F11",!active||view?.index>=view?.rows.length-1)]),
- branch("Compare Against",(view?.comparisons||[]).map(c=>item(c,()=>perform("compare",{name:c}),"",false,c===view?.comparison))),
+ branch("Compare Against",(view?.activeComparisons||view?.comparisons||[]).map(c=>item(c,()=>perform("compare",{name:c}),"",false,c===view?.comparison))),
  branch("Timing Method",["RealTime","GameTime"].map(m=>item(m==="RealTime"?"Real Time":"Game Time",()=>action(m),"",false,view?.method===m))),sep,
- item("Edit Splits…",()=>editRun(!view?.hasRun),"",active),item("Open Splits…",openSplits,"",active),item("Save Splits",()=>perform("save_splits",{saveAs:false}),"",!native||!view?.hasRun),item("Save Splits As…",()=>perform("save_splits",{saveAs:true}),"",!native||!view?.hasRun),sep,
+ item("Edit Splits…",()=>editRun(!view?.hasRun),"",active),item("Open Splits…",openSplits,"",active),item("Save Splits",()=>perform("save_splits",{saveAs:false}),"",!native||!view?.hasRun),item("Save Splits As…",()=>perform("save_splits",{saveAs:true}),"",!native||!view?.hasRun),item("Close Splits",()=>perform("close_splits"),"",active||!view?.hasRun),sep,
  item("Edit Layout…",editLayout),item("Open Layout…",openLayout),item("Save Layout…",saveLayout),sep,
- item("Settings…",editSettings),item("Always on Top",toggleTop,"",!native,settings.alwaysOnTop),item("Exit",()=>win.close(),"",!native),
+ item("Settings…",editSettings),item("Exit",()=>win.close(),"",!native),
  ...(!native?[sep,item("Browser preview — demo",()=>notify("This preview uses a demo engine. Desktop timing is provided by livesplit-core."))]:[])
  ];
 }
@@ -600,11 +614,11 @@ async function handleNativeMenu({id,value}){
    case "open_splits":return openSplits();
    case "save_splits":return perform("save_splits",{saveAs:false});
    case "save_splits_as":return perform("save_splits",{saveAs:true});
+   case "close_splits":return perform("close_splits");
    case "edit_layout":return editLayout();
    case "open_layout":return openLayout();
    case "save_layout":return saveLayout();
    case "settings":return editSettings();
-   case "always_on_top":return toggleTop();
    case "exit":return win.close();
  }
 }
@@ -637,16 +651,28 @@ function showWebMenu(items){
  closeWebSubmenu();const m=$("menu");m.replaceChildren(...items.map(x=>webItem(x)));m.hidden=false;m.style.left="0px";m.style.top="0px";
  const rect=m.getBoundingClientRect();m.style.left=Math.max(3,Math.min(menuPos.x,innerWidth-rect.width-3))+"px";m.style.top=Math.max(3,Math.min(menuPos.y,innerHeight-rect.height-3))+"px";
 }
-document.addEventListener("contextmenu",e=>{if($("editor").open)return;e.preventDefault();if(native){invoke("native_popup_fallback",{x:Math.round(e.clientX),y:Math.round(e.clientY)}).catch(notify);return;}menuPos={x:e.clientX,y:e.clientY};mainMenu();});
+document.addEventListener("contextmenu",e=>{if($("editor").open||resetDialogOpen)return;e.preventDefault();if(native){invoke("native_popup_fallback",{x:Math.round(e.clientX),y:Math.round(e.clientY)}).catch(notify);return;}menuPos={x:e.clientX,y:e.clientY};mainMenu();});
 document.addEventListener("pointerdown",e=>{if(!e.target.closest("#menu,#submenu"))hideMenu();});
-document.addEventListener("keydown",e=>{if(e.key==="Escape"){hideMenu();return;}if($("editor").open||nativeEditorOpen||globalKeys||e.repeat||e.target.matches("input,textarea,select"))return;const keys={F8:"split",F9:"reset",F10:"undo",F11:"skip",F7:"pause"};if(keys[e.key]){e.preventDefault();action(keys[e.key]);}});
+document.addEventListener("keydown",e=>{
+ if($("editor").open||resetDialogOpen||nativeEditorOpen||globalKeys||e.repeat||e.target.matches("input,textarea,select"))return;
+ if(e.key==="Escape")hideMenu();
+ const key=eventChord(e),profile=appPrefs.profiles[appPrefs.activeProfile];
+ const name=actionForChord(profile?.bindings,key);
+ if(!name||!settingsReady)return;
+ e.preventDefault();
+ if(native){const ticket=++revision;invoke("local_hotkey",{key}).then(v=>{if(revision===ticket){revision++;render(v);}}).catch(notify);return;}
+ if(name==="previous_comparison"||name==="next_comparison"){
+   const names=view?.activeComparisons??view?.comparisons??[],i=names.indexOf(view?.comparison);
+   if(names.length)perform("compare",{name:names[(i+(name==="next_comparison"?1:names.length-1))%names.length]});
+ }else if(name!=="toggle_global")action(name);
+});
 function clearSelection(){window.getSelection()?.removeAllRanges();}
 $("timer-window").addEventListener("selectstart",e=>e.preventDefault());
 $("timer-window").addEventListener("mousedown",e=>{if(e.button!==0)return;e.preventDefault();clearSelection();if(native&&!$("editor").open&&!nativeEditorOpen)win.startDragging().catch(notify);});
 window.addEventListener("blur",()=>{hideMenu();clearSelection();});
 window.addEventListener("focus",clearSelection);
 document.addEventListener("pointercancel",clearSelection);
-document.querySelectorAll(".resize").forEach(el=>el.addEventListener("mousedown",e=>{if(native&&e.button===0){e.preventDefault();clearSelection();win.startResizeDragging(el.dataset.edge).catch(notify);}}));
+document.querySelectorAll(".resize").forEach(el=>el.addEventListener("mousedown",e=>{if(native&&e.button===0&&["West","East"].includes(el.dataset.edge)){e.preventDefault();clearSelection();win.startResizeDragging(el.dataset.edge).catch(notify);}}));
 function field(text,input){const l=document.createElement("label");l.className="field";l.append(document.createTextNode(text),input);return l;}
 function input(type,value){const i=document.createElement("input");i.type=type;i.value=value;return i;}
 function check(text,value){const l=document.createElement("label");l.className="check";const i=input("checkbox","");i.checked=value;l.append(i,document.createTextNode(text));return [l,i];}
@@ -669,9 +695,15 @@ async function editRun(fresh){
  const title="Edit Splits";
  if(native){
    if(nativeEditorOpen)return;
+   const hadRun=!!view?.hasRun;
    nativeEditorOpen=true;
    try{await perform("open_splits_editor");}
-   finally{nativeEditorOpen=false;}
+   finally{
+     nativeEditorOpen=false;
+     // render() may have mounted the run while the native dialog was open.
+     // The initial resize is deliberately deferred until that modal closes.
+     if(view?.hasRun)syncRunHeight(!hadRun);
+   }
    return;
  }
  const game=input("text",fresh?"":view.game),category=input("text",fresh?"":view.category);const names=document.createElement("textarea");names.value=fresh?"Finish":view.rows.map(r=>r.name).join("\n");names.required=true;const [replaceLabel,replace]=check("Replace route and start with empty history",false);
@@ -755,9 +787,9 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(opaqueWindow),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
-   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
+   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;syncMouse();}
    if(committed)syncRunHeight();
    return;
  }
@@ -793,7 +825,7 @@ async function editLayout(){
  draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish({components:draft,global:outerGlobal});return true;});
  $("editor").addEventListener("close",()=>edit.finish(),{once:true});
 }
-async function saveLayout(){if(native){if(await invoke("save_layout",{json:JSON.stringify(settings,null,2)}))notify("Layout saved");return;}const blob=new Blob([JSON.stringify(settings,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="layout.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function saveLayout(){if(native){if(await invoke("save_layout",{json:JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop")),null,2)}))notify("Layout saved");return;}const blob=new Blob([JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop")),null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="layout.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function importLayout(json){
  const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
@@ -802,17 +834,39 @@ function importLayout(json){
 }
 async function openLayout(){if(native){const json=await invoke("open_layout");if(json!=null)importLayout(json);}else $("layout-file").click();}
 $("layout-file").onchange=async()=>{try{const f=$("layout-file").files[0];if(f){importLayout(await f.text());}}catch(e){notify(e);}finally{$("layout-file").value="";}};
-async function toggleTop(){if(!native)return;settings.alwaysOnTop=!settings.alwaysOnTop;applyLayout();}
+function applyAppStatus(result){
+ if(!result)return;
+ appPrefs=result.prefs??appPrefs;globalKeys=!!result.globalActive;
+ if(result.warning)notify(result.warning);
+}
 async function editSettings(){
  if(native){
-   const result=await nativeForm("Settings",[
-      note("Start / Split — F8\nReset — F9\nUndo Split — F10\nSkip Split — F11\nPause / Resume — F7"),
-      formField("global","Enable global hotkeys (X11)","check",globalKeys),
-      note("Wayland global shortcuts are not implemented yet. Local hotkeys are available when global shortcuts are disabled.")
-   ]);
-   if(result&&result.global!==globalKeys){try{await invoke("global_hotkeys",{enabled:result.global});globalKeys=result.global;}catch(e){globalKeys=false;notify(e);}}
+   if(nativeEditorOpen||resetDialogOpen)return;
+   nativeEditorOpen=true;syncMouse();
+   try{applyAppStatus(await invoke("open_app_settings"));}
+   finally{nativeEditorOpen=false;syncMouse();}
    return;
  }
- const [l,i]=check("Enable global hotkeys (X11)",globalKeys);i.disabled=!native;const rows=[["Start / Split","F8"],["Reset","F9"],["Undo Split","F10"],["Skip Split","F11"],["Pause / Resume","F7"]].map(([label,key])=>{const row=document.createElement("div");row.className="key-row";const left=document.createElement("span"),right=document.createElement("kbd");left.textContent=label;right.textContent=key;row.append(left,right);return row;});dialog("Settings",[...rows,l,paragraph(native?"Wayland global shortcuts are not implemented yet. Local hotkeys are always available when global shortcuts are disabled.":"Browser preview: local hotkeys only.")],async()=>{if(native&&i.checked!==globalKeys){try{await invoke("global_hotkeys",{enabled:i.checked});globalKeys=i.checked;}catch(e){globalKeys=false;notify(e);return false;}}return true;});}
+ const draft=structuredClone(appPrefs),profile=draft.profiles[draft.activeProfile],rows=[];
+ for(const [id,label] of HOTKEY_ACTIONS){
+   const row=document.createElement("div");row.className="key-row";
+   const l=document.createElement("span");l.textContent=label;
+   const entry=input("text",displayChord(profile.bindings[id]));entry.readOnly=true;
+   entry.onkeydown=e=>{e.preventDefault();e.stopPropagation();const key=eventChord(e);if(key){profile.bindings[id]=key;entry.value=displayChord(key);}};
+   const clear=document.createElement("button");clear.type="button";clear.textContent="Clear";clear.onclick=()=>{profile.bindings[id]="";entry.value="None";};
+   row.append(l,entry,clear);rows.push(row);
+ }
+ const [warn,w]=check("Warn on Reset if Better Times",draft.warnReset);
+ const [simple,s]=check("Simple Sum of Best Calculation",draft.simpleSum);
+ const rate=input("number",draft.refreshRate);rate.min=1;rate.max=120;
+ dialog("Settings",[...rows,warn,simple,field("Refresh Rate (Hz)",rate),paragraph("Global hotkeys, Always on Top and display backend options are available in the desktop application.")],()=>{
+   const duplicate=duplicateBinding(profile.bindings);if(duplicate){notify("Shortcut "+displayChord(duplicate)+" is assigned more than once.");return false;}
+   draft.warnReset=w.checked;draft.simpleSum=s.checked;draft.refreshRate=Math.max(1,Math.min(120,Number(rate.value)||40));
+   appPrefs=draft;preview.warnReset=draft.warnReset;preview.simpleSum=draft.simpleSum;return true;
+ });
+}
 applyLayout();refreshSystemFont();
-refresh();setInterval(refresh,native?40:30);
+if(native)window.__TAURI__.event.listen("settings-warning",e=>notify(e.payload)).catch(notify);
+if(native)invoke("settings_init",{legacyTop:!!settings.alwaysOnTop}).then(applyAppStatus).catch(notify).finally(()=>settingsReady=true);
+async function pollLoop(){await refresh();setTimeout(pollLoop,refreshInterval(appPrefs.refreshRate));}
+pollLoop();

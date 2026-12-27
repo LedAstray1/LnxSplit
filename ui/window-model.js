@@ -23,7 +23,7 @@ export function splitAreaHeight(c) {
   return c.total*c.height+splitAreaOverhead(c);
 }
 export function splitCapacity(c,availableHeight) {
-  return Math.max(1,Math.min(c.total,Math.floor((availableHeight-splitAreaOverhead(c)+0.01)/c.height)));
+  return Math.max(1,Math.min(c.total,Math.floor((availableHeight-splitAreaOverhead(c)+1)/c.height)));
 }
 export function runLayoutHeight(components) {
   return Math.ceil(components.reduce((sum,c)=>sum+((c.kind==="splits"||c.kind==="subsplits")?splitAreaHeight(c.settings):c.height),0));

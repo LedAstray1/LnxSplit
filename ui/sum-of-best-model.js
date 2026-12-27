@@ -15,7 +15,10 @@ export const sumOfBestHeight=comparisonTimeHeight;
 export function sumOfBest(view,c){
  const method=view.method==="GameTime"?"gameTime":"realTime",rows=view.rows??[];
  const bests=rows.map(row=>row.times?row.times[method]?.best:row.best);
- const value=bests.length&&bests.every(Number.isFinite)?bests.reduce((a,b)=>a+b,0):null;
+ const simple=bests.length&&bests.every(Number.isFinite)?bests.reduce((a,b)=>a+b,0):null;
+ // With Simple Sum disabled, use the generated history-aware comparison.
+ const generated=rows.at(-1)?.times?.[method]?.comparisons?.["Best Segments"]?.split;
+ const value=view.simpleSum===false&&Number.isFinite(generated)?generated:simple;
  return {value,text:timerParts(value,"minutes",c.accuracy).join("")};
 }
 // The flex label occupies precisely the space remaining after the time and

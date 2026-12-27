@@ -135,3 +135,9 @@ test("detailed timer annotations use visible split names and disappear on idle/r
   assert.deepEqual(detailedTimerAnnotations(v,{showName:false}),{active:true,name:"",showName:false});
  }
 });
+test("starting the first split does not shift the contextual list or its pinned final row",()=>{
+ const c=normalizeSplits({total:5,fillBlank:true},{},"subsplits");
+ const idle=subsplitScrollPlan(rows,null,c,5),running=subsplitScrollPlan(rows,0,c,5);
+ assert.deepEqual(idle.rows,running.rows);
+ assert.equal(idle.start,running.start);assert.equal(running.slots,4);assert.equal(running.pinned.i,5);
+});

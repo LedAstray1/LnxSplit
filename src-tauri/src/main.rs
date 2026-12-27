@@ -1,4 +1,5 @@
 mod native_ui;
+mod app_settings;
 mod splits_editor;
 mod layout_editor;
 mod timer_settings;
@@ -6,18 +7,22 @@ mod catalog;
 mod catalog_ui;
 mod autosplitter;
 mod autosplitter_ui;
+mod memory_access;
+mod recent_splits;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::{Deserialize,Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}};
-use tauri::{Manager, State};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri::State;
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 struct Engine {
     timer: Timer,
     has_run: bool,
     editing: bool,
+    reset_pending: bool,
     path: Option<PathBuf>,
     shortcuts: Vec<(Shortcut, String)>,
+    app_settings: app_settings::RuntimeSettings,
 }
 type Shared = Arc<Mutex<Engine>>;
 
@@ -88,6 +93,7 @@ fn graph_frames(timer:&Timer,requests:Vec<GraphRequest>)->Vec<GraphFrame>{
 #[serde(rename_all = "camelCase")]
 struct View {
     has_run: bool,
+    reset_pending: bool,
     graphs: Vec<GraphFrame>,
     game: String,
     category: String,
@@ -104,6 +110,9 @@ struct View {
     method: String,
     comparison: String,
     comparisons: Vec<String>,
+    active_comparisons: Vec<String>,
+    simple_sum: bool,
+    global_hotkeys: bool,
     comparison_labels: std::collections::BTreeMap<String,String>,
     custom_variables: std::collections::BTreeMap<String,String>,
     rows: Vec<Row>,
@@ -152,6 +161,7 @@ fn view(engine: &Engine) -> View {
     };
     View {
         has_run: engine.has_run,
+        reset_pending: engine.reset_pending,
         graphs: Vec::new(),
         game: run.game_name().into(),
         category: run.category_name().into(),
@@ -176,6 +186,9 @@ fn view(engine: &Engine) -> View {
         comparison: comparison.into(),
         comparison_labels:names.iter().map(|name|(name.clone(),livesplit_core::comparison::shorten(name).to_owned())).collect(),
         comparisons: names.clone(),
+        active_comparisons: app_settings::active_comparisons(engine),
+        simple_sum: engine.app_settings.prefs.simple_sum,
+        global_hotkeys: engine.app_settings.global_active,
         custom_variables: run.metadata().custom_variables().into_iter().map(|(name, variable)|(name.to_string(),variable.value.clone())).collect(),
         rows: run.segments().iter().enumerate().map(|(i,s)| {
           let data=|method:TimingMethod| RowMethod {
@@ -197,10 +210,63 @@ fn view(engine: &Engine) -> View {
         path: engine.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
     }
 }
+// Simulate the commit on an isolated copy. The core itself decides which
+// segment records and PBs qualify, including skipped splits and both clocks.
+fn has_new_best_times(timer: &Timer) -> bool {
+    if timer.current_phase() == TimerPhase::NotRunning { return false; }
+    let committed = (*timer).clone().into_run(true);
+    timer.run().segments().iter().zip(committed.segments()).any(|(old, new)| {
+        [TimingMethod::RealTime, TimingMethod::GameTime].into_iter().any(|m| {
+            let faster = |before: Option<TimeSpan>, after: Option<TimeSpan>| {
+                after.is_some_and(|time| before.map_or(true, |previous| time < previous))
+            };
+            faster(old.best_segment_time()[m], new.best_segment_time()[m]) ||
+                (timer.current_phase() == TimerPhase::Ended &&
+                 faster(old.personal_best_split_time()[m], new.personal_best_split_time()[m]))
+        })
+    })
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResetChoice { Yes, No, Cancel }
+
+fn request_reset(e: &mut Engine) {
+    if e.editing || e.reset_pending || e.timer.current_phase() == TimerPhase::NotRunning { return; }
+    if e.has_run && e.app_settings.prefs.warn_reset && has_new_best_times(&e.timer) { e.reset_pending = true; }
+    else { e.timer.reset(true); }
+}
+fn resolve_reset(e: &mut Engine, choice: ResetChoice) {
+    if !e.reset_pending { return; }
+    e.reset_pending = false;
+    match choice {
+        ResetChoice::Yes => e.timer.reset(true),
+        ResetChoice::No => e.timer.reset(false),
+        ResetChoice::Cancel => {}
+    }
+}
+fn control(e: &mut Engine, name: &str) -> Result<(), String> {
+    if e.reset_pending { return Ok(()); }
+    match name {
+        "reset"=>{request_reset(e);Ok(())},
+        "previous_comparison"=>{app_settings::cycle_comparison(e,false);Ok(())},
+        "next_comparison"=>{app_settings::cycle_comparison(e,true);Ok(())},
+        _=>act(&mut e.timer,name)
+    }
+}
+#[tauri::command]
+async fn confirm_reset(app: tauri::AppHandle, engine: State<'_, Shared>) -> Result<Option<View>, String> {
+    if !engine.lock().map_err(|e|e.to_string())?.reset_pending { return Ok(None); }
+    // No engine lock is held while the GTK question is open.
+    let choice = native_ui::reset_question(app).await;
+    let mut e = engine.lock().map_err(|e|e.to_string())?;
+    match choice {
+        Ok(Some(choice)) => { resolve_reset(&mut e, choice); Ok(Some(view(&e))) }
+        Ok(None) => Ok(None), // another native modal is open: retry on the next poll
+        Err(err) => { resolve_reset(&mut e, ResetChoice::Cancel); Err(err) }
+    }
+}
 fn act(timer: &mut Timer, action: &str) -> Result<(), String> {
     match action {
         "split" => timer.split_or_start(),
-        "reset" => timer.reset(true),
         "discard" => timer.reset(false),
         "undo" => timer.undo_split(),
         "skip" => timer.skip_split(),
@@ -249,12 +315,13 @@ fn state(engine: State<'_, Shared>,graphs:Option<Vec<GraphRequest>>) -> Result<V
 fn action(engine: State<'_, Shared>, name: String) -> Result<View, String> {
     let mut e = engine.lock().map_err(|e| e.to_string())?;
     if e.editing { return Err("Close the splits editor before controlling the timer.".into()); }
-    act(&mut e.timer, &name)?;
+    control(&mut e, &name)?;
     Ok(view(&e))
 }
 #[tauri::command]
 fn compare(engine: State<'_, Shared>, name: String) -> Result<View, String> {
     let mut e = engine.lock().map_err(|e| e.to_string())?;
+    if e.reset_pending { return Ok(view(&e)); }
     e.timer.set_current_comparison(name.as_str()).map_err(|_| "Comparison not found".to_string())?;
     Ok(view(&e))
 }
@@ -272,6 +339,7 @@ fn load_splits(engine: State<'_, Shared>, xml: String) -> Result<View, String> {
     e.timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
     e.has_run = true;
     e.path = None;
+    recent_splits::remember(None);
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(result)
@@ -280,25 +348,29 @@ fn load_splits(engine: State<'_, Shared>, xml: String) -> Result<View, String> {
 async fn open_splits(engine: State<'_, Shared>) -> Result<Option<View>, String> {
     let Some(file) = rfd::AsyncFileDialog::new().add_filter("LiveSplit splits", &["lss"]).pick_file().await else { return Ok(None); };
     let path = file.path().to_path_buf();
-    let xml = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let run = livesplit_core::run::parser::livesplit::parse(&xml).map_err(|e| format!("Invalid LSS: {e:?}"))?;
+    let timer = timer_from_file(&path)?;
     let mut e = engine.lock().map_err(|e| e.to_string())?;
     safe_to_replace(&e)?;
-    e.timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
+    e.timer = timer;
     e.has_run = true;
     e.path = Some(path);
+    recent_splits::remember(e.path.as_deref());
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(Some(result))
 }
 #[tauri::command]
 async fn save_splits(engine: State<'_, Shared>, save_as: bool) -> Result<Option<View>, String> {
+    save_current_splits(engine.inner(),save_as).await
+}
+async fn save_current_splits(engine:&Shared,save_as:bool)->Result<Option<View>,String>{
     let existing = engine.lock().map_err(|e| e.to_string())?.path.clone();
     let path = if !save_as && existing.is_some() { existing.unwrap() } else {
         let Some(file) = rfd::AsyncFileDialog::new().add_filter("LiveSplit splits", &["lss"]).set_file_name("splits.lss").save_file().await else { return Ok(None); };
         file.path().to_path_buf()
     };
     let mut e = engine.lock().map_err(|e| e.to_string())?;
+    if e.reset_pending { return Err("Answer the Update Times question first.".into()); }
     let mut xml = String::new();
     livesplit_core::run::saver::livesplit::save_timer(&e.timer, &mut xml).map_err(|err| format!("{err:?}"))?;
     // Stage the write beside the target so a failed write doesn't truncate the splits.
@@ -306,7 +378,48 @@ async fn save_splits(engine: State<'_, Shared>, save_as: bool) -> Result<Option<
     std::fs::write(&tmp, xml).map_err(|err| err.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
     e.path = Some(path);
+    recent_splits::remember(e.path.as_deref());
     e.timer.mark_as_unmodified();
+    Ok(Some(view(&e)))
+}
+// A livesplit-core timer always needs at least one internal segment.
+// has_run=false keeps this placeholder out of the user's compact layout.
+fn empty_timer()->Timer{
+    let mut run=Run::new();run.push_segment(Segment::new("Finish"));
+    Timer::new(run).expect("valid empty timer")
+}
+fn clear_loaded_run(e:&mut Engine){
+    e.timer=empty_timer();e.has_run=false;e.path=None;e.reset_pending=false;
+}
+#[tauri::command]
+async fn close_splits(app:tauri::AppHandle,engine:State<'_,Shared>)->Result<Option<View>,String>{
+    let dirty={
+        let mut e=engine.lock().map_err(|e|e.to_string())?;
+        safe_to_replace(&e)?;
+        if !e.has_run{return Ok(None);}
+        let dirty=e.path.is_none()||e.timer.run().has_been_modified();
+        // Suspend timer actions / autosplitting while the user decides.
+        e.editing=true;dirty
+    };
+    let result=async{
+        if dirty{
+            match native_ui::close_splits_question(app).await?{
+                Some(ResetChoice::Yes)=>if save_current_splits(engine.inner(),false).await?.is_none(){return Ok(false);},
+                Some(ResetChoice::No)=>{},
+                _=>return Ok(false),
+            }
+        }
+        Ok::<bool,String>(true)
+    }.await;
+    let mut e=engine.lock().map_err(|e|e.to_string())?;
+    e.editing=false;
+    if !result?{return Ok(None);}
+    safe_to_replace(&e)?;
+    clear_loaded_run(&mut e);
+    recent_splits::remember(None);
+    // Invalidate asynchronous restoration and stop the current worker before
+    // another run can start. Saved auto splitter settings stay intact.
+    autosplitter::unload();
     Ok(Some(view(&e)))
 }
 #[tauri::command]
@@ -337,29 +450,9 @@ fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec
     for name in names { run.push_segment(Segment::new(name)); }
     e.timer = Timer::new(run).map_err(|_| "Invalid run".to_string())?;
     e.has_run = true;
-    e.path = None;let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    e.path = None;recent_splits::remember(None);let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(result)
-}
-#[tauri::command]
-fn global_hotkeys(app: tauri::AppHandle, engine: State<'_, Shared>, enabled: bool) -> Result<String, String> {
-    if is_wayland() {
-        return if enabled { Err("Global hotkeys are not implemented for native Wayland yet. Use local shortcuts.".into()) } else { Ok("Local hotkeys".into()) };
-    }
-    let mut e = engine.lock().map_err(|e| e.to_string())?;
-    let api = app.global_shortcut();
-    api.unregister_all().map_err(|err| err.to_string())?;
-    e.shortcuts.clear();
-    if !enabled { return Ok("Local hotkeys".into()); }
-    for (key, action) in [("F8", "split"), ("F9", "reset"), ("F10", "undo"), ("F11", "skip"), ("F7", "pause")] {
-        let shortcut: Shortcut = key.parse().map_err(|err| format!("{err:?}"))?;
-        if let Err(err) = api.register(shortcut.clone()) {
-            let _ = api.unregister_all(); e.shortcuts.clear();
-            return Err(format!("Couldn't register {key}: {err}"));
-        }
-        e.shortcuts.push((shortcut, action.into()));
-    }
-    Ok("Global hotkeys registered".into())
 }
 #[tauri::command]
 async fn open_layout() -> Result<Option<String>, String> {
@@ -378,35 +471,80 @@ async fn save_layout(json: String) -> Result<bool, String> {
     std::fs::write(file.path(), json).map_err(|e| e.to_string())?;
     Ok(true)
 }
-fn is_wayland() -> bool {
-    std::env::var("XDG_SESSION_TYPE").unwrap_or_default().eq_ignore_ascii_case("wayland") || std::env::var_os("WAYLAND_DISPLAY").is_some()
+fn timer_from_file(path:&std::path::Path)->Result<Timer,String>{
+    let xml=std::fs::read_to_string(path).map_err(|e|e.to_string())?;
+    let run=livesplit_core::run::parser::livesplit::parse(&xml).map_err(|e|format!("Invalid LSS: {e:?}"))?;
+    let mut timer=Timer::new(run).map_err(|_|"A run must include at least one split".to_string())?;
+    timer.mark_as_unmodified();
+    Ok(timer)
 }
 fn main() {
-    let mut run = Run::new();
-    run.set_game_name("New Run");
-    run.push_segment(Segment::new("Finish"));
-    let engine = Arc::new(Mutex::new(Engine { timer: Timer::new(run).expect("valid initial run"), has_run: false, editing: false, path: None, shortcuts: Vec::new() }));
-    let mut builder = tauri::Builder::default().manage(engine);
-    if !is_wayland() {
-        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
-            if event.state() == ShortcutState::Pressed {
-                if let Ok(mut e) = app.state::<Shared>().lock() {
-                    if e.editing { return; }
-                    if let Some(name) = e.shortcuts.iter().find(|(s, _)| s == shortcut).map(|(_, name)| name.clone()) {
-                        let _ = act(&mut e.timer, &name);
-                    }
-                }
+    let mut prefs=app_settings::load();
+    let launch=app_settings::prepare_backend(&mut prefs);
+    let native_wayland=launch.native_wayland;
+    let mut app_settings=app_settings::RuntimeSettings::new(prefs);
+    app_settings.startup_warning=launch.warning.clone();
+    let (timer,path)=match recent_splits::last(){
+        Ok(Some(path))=>match timer_from_file(&path){
+            Ok(timer)=>(timer,Some(path)),
+            Err(err)=>{
+                let warning=format!("Could not reopen last splits ({}): {err}",path.display());
+                eprintln!("{warning}");
+                let text=app_settings.startup_warning.get_or_insert_with(String::new);
+                if !text.is_empty(){text.push(' ');}text.push_str(&warning);
+                (empty_timer(),None)
             }
+        },
+        Ok(None)=>(empty_timer(),None),
+        Err(err)=>{
+            let text=app_settings.startup_warning.get_or_insert_with(String::new);
+            if !text.is_empty(){text.push(' ');}text.push_str(&format!("Could not read last splits: {err}"));
+            (empty_timer(),None)
+        }
+    };
+    let game=path.as_ref().map(|_|timer.run().game_name().to_owned());
+    let engine = Arc::new(Mutex::new(Engine { timer, has_run: path.is_some(), editing: false, reset_pending: false, path, shortcuts: Vec::new(), app_settings }));
+    let startup_engine=engine.clone();
+    let mut builder = tauri::Builder::default().manage(engine);
+    if !native_wayland {
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
+            if event.state() == ShortcutState::Pressed { app_settings::global_press(app,shortcut); }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
-        .run(tauri::generate_context!())
-        .expect("error launching timer");
+    builder.setup(move |app| {
+        // Select the native visual before creating GTK / WebKit surfaces.
+        // Changing CSS opacity after creation cannot fix an ARGB X11 window.
+        let wayland=app_settings::actual_wayland();
+        let mut config=app.config().app.windows.iter().find(|w|w.label=="main")
+            .expect("main window config").clone();
+        config.transparent=wayland;
+        config.background_color=Some(tauri::window::Color(0,0,0,if wayland{0}else{255}));
+        let window=tauri::WebviewWindowBuilder::from_config(app,&config)?;
+        let window=if wayland{window}else{
+            window.initialization_script("window.__LNXSPLIT_OPAQUE_WINDOW__ = true;")
+        };
+        window.build()?;
+        native_ui::install(app.handle())?;
+        if let Some(game)=game.clone(){autosplitter::restore(startup_engine.clone(),game);}
+        Ok(())
+    }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, confirm_reset, compare, load_splits, open_splits, save_splits, close_splits, edit_splits, new_run, app_settings::settings_init, app_settings::open_app_settings, app_settings::local_hotkey, native_ui::set_timer_size, open_layout, save_layout, native_ui::native_form, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::system_font])
+        .build(tauri::generate_context!())
+        .expect("error launching timer")
+        .run(move |_,event|{if matches!(event,tauri::RunEvent::Exit){launch.finish();}});
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restores_saved_split_file_without_starting_attempt(){
+        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/demo.lss");
+        let timer=timer_from_file(&path).unwrap();
+        assert_eq!(timer.current_phase(),TimerPhase::NotRunning);
+        assert!(!timer.run().segments().is_empty());
+        assert!(!timer.run().has_been_modified());
+        assert!(timer_from_file(&path.with_extension("missing")).is_err());
+    }
     #[test]
     fn graph_frames_use_core_state_for_each_requested_comparison(){
         let mut run=Run::new();run.push_segment(Segment::new("Finish"));
@@ -433,7 +571,7 @@ mod tests {
         assert_eq!(timer.current_split_index(), Some(1));
         act(&mut timer, "undo").unwrap();
         assert_eq!(timer.current_split_index(), Some(0));
-        act(&mut timer, "reset").unwrap();
+        timer.reset(true);
         assert_eq!(timer.current_phase(), TimerPhase::NotRunning);
     }
     #[test]
@@ -455,12 +593,51 @@ mod tests {
     #[test]
     fn title_view_counts_completed_runs_and_extended_categories(){
         let mut run=Run::new();run.set_game_name("Example");run.set_category_name("Any%");run.push_segment(Segment::new("Finish"));
-        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()};
+        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()};
         assert_eq!(view(&e).finished_runs,0);
         assert_eq!(view(&e).extended_categories[0],"Any%");
         act(&mut e.timer,"split").unwrap();act(&mut e.timer,"split").unwrap();
         assert_eq!(view(&e).finished_runs,1);
-        act(&mut e.timer,"reset").unwrap();assert_eq!(view(&e).finished_runs,1);
+        e.timer.reset(true);assert_eq!(view(&e).finished_runs,1);
+    }
+    #[test]
+    fn reset_confirmation_preserves_records_until_the_answer() {
+        let mut run=Run::new();
+        run.push_segment(Segment::new("A"));
+        run.push_segment(Segment::new("B"));
+        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()};
+        control(&mut e,"split").unwrap();
+        e.timer.initialize_game_time();e.timer.pause_game_time();
+        e.timer.set_game_time(TimeSpan::from_seconds(8.0));
+        control(&mut e,"split").unwrap();
+        control(&mut e,"reset").unwrap();
+        assert!(e.reset_pending);
+        assert!(e.timer.run().segments()[0].best_segment_time().game_time.is_none());
+        control(&mut e,"split").unwrap();
+        assert_eq!(e.timer.current_split_index(),Some(1));
+        resolve_reset(&mut e,ResetChoice::Cancel);
+        assert_eq!(e.timer.current_phase(),TimerPhase::Running);
+        assert!(!e.reset_pending);
+        control(&mut e,"reset").unwrap();
+        resolve_reset(&mut e,ResetChoice::No);
+        assert_eq!(e.timer.current_phase(),TimerPhase::NotRunning);
+        assert!(e.timer.run().segments()[0].best_segment_time().game_time.is_none());
+        control(&mut e,"split").unwrap();
+        e.timer.initialize_game_time();e.timer.pause_game_time();
+        e.timer.set_game_time(TimeSpan::from_seconds(7.0));
+        control(&mut e,"split").unwrap();
+        e.timer.set_game_time(TimeSpan::from_seconds(12.0));
+        control(&mut e,"split").unwrap();
+        control(&mut e,"reset").unwrap();
+        assert!(e.reset_pending);
+        resolve_reset(&mut e,ResetChoice::Yes);
+        assert_eq!(e.timer.current_phase(),TimerPhase::NotRunning);
+        assert_eq!(e.timer.run().segments()[0].best_segment_time().game_time,Some(TimeSpan::from_seconds(7.0)));
+        assert_eq!(e.timer.run().segments()[1].personal_best_split_time().game_time,Some(TimeSpan::from_seconds(12.0)));
+        control(&mut e,"split").unwrap();
+        control(&mut e,"reset").unwrap();
+        assert!(!e.reset_pending);
+        assert_eq!(e.timer.current_phase(),TimerPhase::NotRunning);
     }
     #[test]
     fn lss_roundtrip() {

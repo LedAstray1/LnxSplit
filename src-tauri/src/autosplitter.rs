@@ -97,7 +97,7 @@ pub fn install(game:&str,entry:&AutoSplitter)->Result<Config,String>{
     Ok(config)
 }
 
-struct Adapter{engine:Shared,game:String,enabled:Arc<AtomicBool>}
+struct Adapter{engine:Shared,game:String,enabled:Arc<AtomicBool>,last_reset:Option<std::time::Instant>}
 impl Adapter{
     fn read_timer<T>(&self,f:impl FnOnce(&Timer)->T)->Option<T>{
         if !self.enabled.load(Ordering::Acquire){return None;}
@@ -109,7 +109,7 @@ impl Adapter{
     fn with_timer(&self,f:impl FnOnce(&mut Timer)){
         if !self.enabled.load(Ordering::Acquire){return;}
         if let Ok(mut e)=self.engine.lock(){
-            if self.enabled.load(Ordering::Acquire)&&!e.editing&&e.has_run&&catalog::same_name(e.timer.run().game_name(),&self.game){f(&mut e.timer);}
+            if self.enabled.load(Ordering::Acquire)&&!e.editing&&!e.reset_pending&&e.has_run&&catalog::same_name(e.timer.run().game_name(),&self.game){f(&mut e.timer);}
         }
     }
 }
@@ -140,7 +140,18 @@ impl AsrTimer for Adapter{
     fn split(&mut self){self.with_timer(|t|{t.split();});}
     fn skip_split(&mut self){self.with_timer(|t|{t.skip_split();});}
     fn undo_split(&mut self){self.with_timer(|t|{t.undo_split();});}
-    fn reset(&mut self){self.with_timer(|t|{t.reset(true);});}
+    fn reset(&mut self){
+        if !self.enabled.load(Ordering::Acquire){return;}
+        if let Ok(mut e)=self.engine.lock(){
+            if self.enabled.load(Ordering::Acquire)&&!e.editing&&e.has_run&&catalog::same_name(e.timer.run().game_name(),&self.game){
+                // Suppress a burst of repeated reset requests from a script,
+                // including immediately after dismissing the confirmation.
+                let now=std::time::Instant::now();
+                let recent=self.last_reset.replace(now).is_some_and(|last|now.duration_since(last)<std::time::Duration::from_millis(500));
+                if !recent {crate::request_reset(&mut e);}
+            }
+        }
+    }
     fn set_game_time(&mut self,time:livesplit_auto_splitting::time::Duration){self.with_timer(|t|{if !t.is_game_time_initialized(){t.initialize_game_time();}t.set_game_time(TimeSpan::from_seconds(time.as_seconds_f64()));});}
     fn pause_game_time(&mut self){self.with_timer(|t|{if !t.is_game_time_initialized(){t.initialize_game_time();}t.pause_game_time();});}
     fn resume_game_time(&mut self){self.with_timer(|t|{t.resume_game_time();});}
@@ -189,7 +200,7 @@ pub fn start(config:Config,engine:Shared)->Result<Arc<Worker>,String>{
     thread::spawn(move||{
         let mut store=SettingsMap::new();
         for (key,value) in values{store.insert(key.into(),SettingValue::Bool(value));}
-        let adapter=Adapter{engine:engine.clone(),game,enabled};
+        let adapter=Adapter{engine:engine.clone(),game,enabled,last_reset:None};
         let runtime=match Runtime::new(RuntimeConfig::default())
             .and_then(|runtime|runtime.compile(&data))
             .and_then(|module|module.instantiate(adapter,Some(store),None)){
@@ -260,6 +271,12 @@ pub fn commit(game:&str,staged:Option<Arc<Worker>>,disabled:bool)->Result<(),Str
     }
     Ok(())
 }
+// Closing a run stops the worker and invalidates any in-flight restoration,
+// but retains the saved activation/settings for the next opening of that game.
+pub fn unload(){
+    REVISION.fetch_add(1,Ordering::AcqRel);
+    replace(None);
+}
 // Only restore previously explicitly activated, locally installed files.
 pub fn restore(engine:Shared,game:String){
     let revision=REVISION.fetch_add(1,Ordering::AcqRel)+1;
@@ -281,7 +298,7 @@ mod tests{
     use super::*;
     #[test]fn wasm_settings_and_timer_share_real_engine(){
         let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()}));
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
         let module=wat::parse_str(r#"(module
             (import "env" "timer_start" (func $start))
             ;; Regression: modern ASR modules require these host imports.
@@ -295,7 +312,7 @@ mod tests{
         let enabled=Arc::new(AtomicBool::new(false));
         let runtime=Runtime::new(RuntimeConfig::default()).unwrap();
         let compiled=runtime.compile(&module).unwrap();
-        let runtime=compiled.instantiate(Adapter{engine:engine.clone(),game:"Example".into(),enabled:enabled.clone()},Some(SettingsMap::new()),None).unwrap();
+        let runtime=compiled.instantiate(Adapter{engine:engine.clone(),game:"Example".into(),enabled:enabled.clone(),last_reset:None},Some(SettingsMap::new()),None).unwrap();
         runtime.lock().update().unwrap();assert_eq!(&*runtime.settings_widgets()[0].key,"start");
         assert_eq!(engine.lock().unwrap().timer.current_phase(),TimerPhase::NotRunning);
         enabled.store(true,Ordering::Release);runtime.lock().update().unwrap();
@@ -305,8 +322,8 @@ mod tests{
         let mut run=livesplit_core::Run::new();
         run.set_game_name("Example");
         for name in ["Skipped","Completed","Finish"]{run.push_segment(livesplit_core::Segment::new(name));}
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()}));
-        let mut adapter=Adapter{engine,game:"Example".into(),enabled:Arc::new(AtomicBool::new(true))};
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
+        let mut adapter=Adapter{engine,game:"Example".into(),enabled:Arc::new(AtomicBool::new(true)),last_reset:None};
         assert_eq!(adapter.segment_splitted(0),None);
         adapter.start();
         adapter.skip_split();
@@ -317,8 +334,8 @@ mod tests{
     }
     #[test]fn variables_reach_the_timer_view(){
         let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()}));
-        let mut adapter=Adapter{engine:engine.clone(),game:"Example".into(),enabled:Arc::new(AtomicBool::new(true))};
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
+        let mut adapter=Adapter{engine:engine.clone(),game:"Example".into(),enabled:Arc::new(AtomicBool::new(true)),last_reset:None};
         adapter.set_variable("count","3");
         assert_eq!(crate::view(&engine.lock().unwrap()).custom_variables.get("count").map(String::as_str),Some("3"));
         adapter.set_variable("count","4");

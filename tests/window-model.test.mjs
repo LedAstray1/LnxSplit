@@ -58,3 +58,25 @@ test("changing count or row height updates the exact reserved height",()=>{
  assert.equal(splitCapacity(c,splitAreaHeight(c)-32),9);
  assert.equal(runLayoutHeight([{kind:"splits",settings:c},{kind:"splits",settings:smaller}]),splitAreaHeight(c)+splitAreaHeight(smaller));
 });
+test("closing an idle run restores the compact timer without altering the configured layout",()=>{
+ const e=new PreviewEngine(()=>0);
+ const layout={title:true,splits:true,timer:true,previous:false,sum:false};
+ e.newRun("Game","Any%",["Start","Finish"]);
+ assert.deepEqual(componentsFor(layout,e.state().hasRun),layout);
+ const closed=e.closeRun();
+ assert.equal(closed.hasRun,false);assert.equal(closed.time,0);assert.equal(closed.game,"");assert.equal(closed.index,null);
+ assert.deepEqual(componentsFor(layout,closed.hasRun),{title:false,splits:false,timer:true,previous:false,sum:false});
+ e.newRun("New Game","Any%",["A","B"]);
+ assert.deepEqual(componentsFor(layout,e.state().hasRun),layout);
+ e.action("split");assert.throws(()=>e.closeRun(),/Reset/);
+});
+test("one pixel of native layout rounding must not hide an entire split above the pinned final row",()=>{
+ const c=normalizeSplits({total:8});
+ const height=splitAreaHeight(c);
+ for(const available of [height,height-0.5,height-1]){
+  const capacity=splitCapacity(c,available);
+  assert.equal(capacity,8);
+  const idle=splitWindow(20,null,c,capacity),running=splitWindow(20,0,c,capacity);
+  assert.deepEqual(idle,running);assert.equal(running.rows.length,7);assert.equal(running.pinned,19);
+ }
+});

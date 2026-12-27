@@ -6,7 +6,7 @@
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "title": "LiveSplit-Linux", "width": 256, "height": 56, "minWidth": 120, "minHeight": 44, "decorations": false, "resizable": true, "transparent": true, "backgroundColor": "#00000000" }],
+    "windows": [{ "label": "main", "create": false, "title": "LiveSplit-Linux", "width": 256, "height": 56, "minWidth": 120, "minHeight": 44, "decorations": false, "resizable": true, "transparent": true, "backgroundColor": "#00000000" }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:" }
   },
   "bundle": { "active": true, "targets": ["deb", "rpm", "appimage"], "icon": ["icons/icon.png"] }

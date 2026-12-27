@@ -4,20 +4,26 @@ use crate::{autosplitter::{self,Worker},catalog::{self,AutoSplitter},Shared};
 use gtk::{glib,gio,prelude::*};
 use std::{cell::{Cell,RefCell},rc::Rc,sync::Arc};
 pub struct Panel{
-    pub widget:gtk::Box, label:gtk::Label, activate:gtk::Button, settings:gtk::Button, website:gtk::Button,
-    dialog:gtk::Dialog,engine:Shared,game:RefCell<String>,entry:RefCell<Option<AutoSplitter>>,
+    pub widget:gtk::Box, label:gtk::Label, warning:gtk::Label, requested:Cell<bool>, activate:gtk::Button, settings:gtk::Button, website:gtk::Button,
+    dialog:gtk::Dialog,engine:Shared,app:tauri::AppHandle,game:RefCell<String>,entry:RefCell<Option<AutoSplitter>>,
     description:RefCell<String>,draft:RefCell<Option<Arc<Worker>>>,disabled:Cell<bool>,
     busy:Cell<bool>,revision:Cell<u64>,notice:RefCell<Option<String>>,
 }
 impl Panel{
-    pub fn new(dialog:&gtk::Dialog,engine:Shared)->Rc<Self>{
-        let widget=gtk::Box::new(gtk::Orientation::Horizontal,6);
+    pub fn new(dialog:&gtk::Dialog,engine:Shared,app:tauri::AppHandle)->Rc<Self>{
+        let widget=gtk::Box::new(gtk::Orientation::Vertical,4);
+        let row=gtk::Box::new(gtk::Orientation::Horizontal,6);
         let label=gtk::Label::new(Some("There is no Auto Splitter available for this game."));
         label.set_line_wrap(true);label.set_xalign(0.0);label.set_hexpand(true);
         let activate=gtk::Button::with_label("Activate");let settings=gtk::Button::with_label("Settings");let website=gtk::Button::with_label("Website");
         website.set_no_show_all(true);website.hide();
-        widget.pack_start(&label,true,true,0);widget.pack_start(&activate,false,false,0);widget.pack_start(&settings,false,false,0);widget.pack_start(&website,false,false,0);
-        let panel=Rc::new(Self{widget,label,activate,settings,website,dialog:dialog.clone(),engine,game:RefCell::new(String::new()),entry:RefCell::new(None),
+        row.pack_start(&label,true,true,0);row.pack_start(&activate,false,false,0);row.pack_start(&settings,false,false,0);row.pack_start(&website,false,false,0);
+        widget.pack_start(&row,false,false,0);
+        let warning=gtk::Label::new(None);warning.set_xalign(0.0);warning.set_line_wrap(true);warning.set_no_show_all(true);
+        warning.set_markup("<span foreground=\"#df3434\"><b>WARNING:</b> Allow LnxSplit to read memory for the autosplitting runtime to work.</span> <a href=\"memory\">Settings</a>");
+        widget.pack_start(&warning,false,false,0);
+        warning.hide();
+        let panel=Rc::new(Self{widget,label,warning,requested:Cell::new(false),activate,settings,website,dialog:dialog.clone(),engine,app,game:RefCell::new(String::new()),entry:RefCell::new(None),
             description:RefCell::new("There is no Auto Splitter available for this game.".into()),draft:RefCell::new(None),disabled:Cell::new(false),busy:Cell::new(false),revision:Cell::new(0),notice:RefCell::new(None)});
         let weak=Rc::downgrade(&panel);
         panel.activate.connect_clicked(move|_|{if let Some(p)=weak.upgrade(){p.activate_clicked();}});
@@ -29,6 +35,11 @@ impl Panel{
             if let Some(url)=url{if let Err(e)=gio::AppInfo::launch_default_for_uri(&url,None::<&gio::AppLaunchContext>){p.message(&format!("Could not open Website: {e}"));}}
         }});
         let weak=Rc::downgrade(&panel);
+        panel.warning.connect_activate_link(move|_,_|{
+            if let Some(p)=weak.upgrade(){crate::memory_access::open_settings(&p.dialog,p.app.clone());if !crate::memory_access::restarting(){p.refresh();}}
+            glib::Propagation::Stop
+        });
+        let weak=Rc::downgrade(&panel);
         glib::timeout_add_local(std::time::Duration::from_millis(500),move||{
             if let Some(p)=weak.upgrade(){p.refresh();glib::ControlFlow::Continue}else{glib::ControlFlow::Break}
         });
@@ -36,7 +47,7 @@ impl Panel{
     }
     pub fn update(&self,game:&str,entry:Option<AutoSplitter>,description:&str){
         if !catalog::same_name(&self.game.borrow(),game){
-            self.revision.set(self.revision.get()+1);self.draft.borrow_mut().take();self.disabled.set(false);self.busy.set(false);self.notice.borrow_mut().take();
+            self.revision.set(self.revision.get()+1);self.draft.borrow_mut().take();self.disabled.set(false);self.busy.set(false);self.requested.set(false);self.notice.borrow_mut().take();
         }
         *self.game.borrow_mut()=game.to_owned();*self.entry.borrow_mut()=entry;*self.description.borrow_mut()=description.to_owned();self.refresh();
     }
@@ -49,6 +60,7 @@ impl Panel{
         let active=state.as_ref().map(|s|s.ready).unwrap_or(false);
         let has_entry=self.entry.borrow().is_some();
         let busy=self.busy.get();
+        self.warning.set_visible(!crate::memory_access::effective()&&(active||self.requested.get())&&!self.disabled.get());
         self.activate.set_label(if busy{"Loading…"}else if active{"Deactivate"}else{"Activate"});
         self.activate.set_sensitive(!busy&&(has_entry||active));
         self.settings.set_sensitive(!busy&&active);
@@ -85,9 +97,25 @@ impl Panel{
     fn activate_clicked(self:&Rc<Self>){
         if self.busy.get(){return;}
         if self.worker().map(|w|w.status().ready).unwrap_or(false){
-            self.draft.borrow_mut().take();self.disabled.set(true);self.notice.borrow_mut().take();self.refresh();return;
+            self.draft.borrow_mut().take();self.disabled.set(true);self.requested.set(false);self.notice.borrow_mut().take();self.refresh();return;
         }
         let Some(entry)=self.entry.borrow().clone()else{return;};
+        if !crate::memory_access::effective(){
+            let d=gtk::MessageDialog::new(Some(&self.dialog),gtk::DialogFlags::MODAL|gtk::DialogFlags::DESTROY_WITH_PARENT,
+                gtk::MessageType::Warning,gtk::ButtonsType::None,"Auto splitters may need access to game memory. Enable memory access in Settings and restart LnxSplit.");
+            d.add_button("Cancel",gtk::ResponseType::Cancel);
+            d.add_button("Continue Anyway",gtk::ResponseType::No);
+            d.add_button("Open Settings",gtk::ResponseType::Yes);
+            d.set_default_response(gtk::ResponseType::Yes);
+            let choice=d.run();unsafe{d.destroy()};
+            match choice{
+                gtk::ResponseType::Yes=>crate::memory_access::open_settings(&self.dialog,self.app.clone()),
+                gtk::ResponseType::No=>{},
+                _=>return,
+            }
+        }
+        if crate::memory_access::restarting(){return;}
+        self.requested.set(true);
         let game=self.game.borrow().clone();let engine=self.engine.clone();
         self.begin(move||{let config=autosplitter::install(&game,&entry)?;autosplitter::start(config,engine)});
     }

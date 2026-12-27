@@ -189,37 +189,6 @@ pub(crate) type GlobalSettings = serde_json::Map<String,Value>;
 pub(crate) type Preview = Rc<dyn Fn(&[LayoutComponent],&GlobalSettings)>;
 #[derive(Clone,Serialize)]
 pub struct LayoutDraft { components:Vec<LayoutComponent>, global:GlobalSettings }
-// Query the actual GDK display rather than the user's session type: XWayland
-// windows can use the X11 keep-above hint even in a Wayland session.
-fn wayland_display()->bool{
-    gtk::gdk::Display::default().map(|display|display.type_().name().to_ascii_lowercase().contains("wayland")).unwrap_or(false)
-}
-fn apply_window_appearance(parent:&gtk::ApplicationWindow,global:&GlobalSettings){
-    // The transparent WebView composites opacity itself. During the modal
-    // GTK editor, apply the keep-above hint directly on the GTK thread.
-    if !wayland_display(){parent.set_keep_above(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));}
-}
-#[derive(Serialize)]
-#[serde(rename_all="camelCase")]
-pub struct WindowAppearance{
-    always_on_top_supported:bool,
-}
-#[tauri::command]
-pub async fn apply_layout_window(app:AppHandle,global:GlobalSettings)->Result<WindowAppearance,String>{
-    let enabled=global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false);
-    let (send,receive)=futures_channel::oneshot::channel();
-    app.run_on_main_thread(move||{let _=send.send(wayland_display());}).map_err(|e|e.to_string())?;
-    let wayland=receive.await.map_err(|_|"Unable to determine window backend".to_owned())?;
-    if !wayland{
-        let window=app.get_webview_window("main").ok_or("Timer window not found")?;
-        // Tauri's own window API updates the runtime as well as the native hint.
-        window.set_always_on_top(enabled).map_err(|e|e.to_string())?;
-    }
-    // Keep the user's saved preference even when the compositor cannot honor it.
-    crate::native_ui::native_menu_top(enabled);
-    Ok(WindowAppearance{always_on_top_supported:!wayland})
-}
-
 #[tauri::command]
 pub async fn system_font(app:AppHandle)->Result<String,String>{
     let (send,receive)=futures_channel::oneshot::channel();
@@ -306,7 +275,7 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
             "graph"=>n("height",120,24,400),
             "currentComparison"|"worldRecord"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
-            "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
+            "detailed"=>(f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32,
             other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
         };
     }
@@ -323,10 +292,9 @@ fn make_preview(app:AppHandle,session:u32,parent:&gtk::ApplicationWindow,origina
         if height!=last.replace(height){
             if let Some(parent)=parent.upgrade(){
                 let (width,_)=parent.size();
-                parent.resize(width,height.unwrap_or(baseline.1));
+                crate::native_ui::resize_timer(&parent,width,height.unwrap_or(baseline.1),220);
             }
         }
-        if let Some(parent)=parent.upgrade(){apply_window_appearance(&parent,global);}
         let _=app.emit_to("main","layout-preview",LayoutPreview{
             session,revision:next,components:entries.to_vec(),global:global.clone(),
         });
@@ -378,7 +346,6 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     // GTK inserts a row before filling its two columns. Wait until the model
     // is consistent; coalesce insert/delete/drag signals into one preview.
     // The settings notebook owns the preview while it is open.
-    let original_global=global.clone();
     let global=Rc::new(RefCell::new(global));
     let suspended=Rc::new(Cell::new(false));
     let closed=Rc::new(Cell::new(false));
@@ -512,7 +479,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let original_parent=parent.downgrade();
     let sender = Rc::new(RefCell::new(Some(send)));
     let response_sender = sender.clone();
-    let c=closed.clone();let g=global.clone();let restore_global=original_global.clone();
+    let c=closed.clone();let g=global.clone();
     dialog.connect_response(move |d, response| {
         let result = if response == gtk::ResponseType::Ok {
             match read_store(&store) {
@@ -521,14 +488,14 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
             }
         } else { None };
         c.set(true);
-        if result.is_none(){if let Some(p)=original_parent.upgrade(){p.resize(original_size.0,original_size.1);apply_window_appearance(&p,&restore_global);}}
+        if result.is_none(){if let Some(p)=original_parent.upgrade(){crate::native_ui::resize_timer(&p,original_size.0,original_size.1,220);}}
         if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(result); }
         d.hide();
         let d = d.clone(); glib::idle_add_local_once(move || unsafe { d.destroy() });
     });
     let restore_parent=parent.downgrade();
     dialog.connect_destroy(move |_| {
-        if !closed.get(){if let Some(p)=restore_parent.upgrade(){p.resize(original_size.0,original_size.1);apply_window_appearance(&p,&original_global);}}
+        if !closed.get(){if let Some(p)=restore_parent.upgrade(){crate::native_ui::resize_timer(&p,original_size.0,original_size.1,220);}}
         closed.set(true);
         crate::native_ui::finish_modal_editor();
         if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }

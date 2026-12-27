@@ -13,6 +13,7 @@ struct Field {
     key: String, label: String, kind: String, value: Value,
     #[serde(default)] options: Vec<(String,String)>,
     min: Option<f64>, max: Option<f64>,
+    #[serde(default)] disabled: bool,
     #[serde(default,rename="columnOptions")] column_options: ColumnOptions,
     depends: Option<(String,Value)>,
     #[serde(default,rename="dependsAll")] depends_all: Vec<(String,Value)>,
@@ -258,6 +259,7 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                 let target=if field.inline_group.is_some(){widget.clone()}else{row.clone().upcast()};
                 dependencies.push((target,key.clone(),v.clone(),true));
             }
+            if field.disabled{row.set_sensitive(false);}
             controls.push(Control{key:field.key.clone(),get});
         }
     }

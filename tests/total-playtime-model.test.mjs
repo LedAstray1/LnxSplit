@@ -44,9 +44,9 @@ test("preview counts real time from interrupted and finished runs, excludes paus
  e.historyPlaytime=100;e.action("split");now=17;e.action("pause");now=27;
  assert.equal(e.state().totalPlaytime,117);e.action("pause");e.action("GameTime");now=32;
  assert.equal(e.state().totalPlaytime,122);
- e.action("reset");assert.equal(e.state().totalPlaytime,122);
+ e.action("reset");e.resolveReset("yes");assert.equal(e.state().totalPlaytime,122);
  e.action("split");now=40;e.action("split");now=45;e.action("split");
- assert.equal(e.state().totalPlaytime,135);e.action("reset");assert.equal(e.state().totalPlaytime,135);
+ assert.equal(e.state().totalPlaytime,135);e.action("reset");e.resolveReset("yes");assert.equal(e.state().totalPlaytime,135);
  e.action("split");now=50;e.action("discard");assert.equal(e.state().totalPlaytime,135);
  e.newRun("Another","Cat",["Finish"]);assert.equal(e.state().totalPlaytime,0);
 });

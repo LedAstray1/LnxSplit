@@ -3,17 +3,13 @@ use super::{view, Shared, View};
 use gtk::{gdk, glib, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{cell::{Cell, RefCell}, rc::Rc, sync::atomic::{AtomicBool, Ordering}};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 use tauri::{AppHandle, Emitter, Manager};
 
 thread_local! {
     static ACTIVE_MENU: RefCell<Option<gtk::Menu>> = RefCell::new(None);
     static FORM_OPEN: Cell<bool> = Cell::new(false);
 }
-static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
-
-#[tauri::command]
-pub fn native_menu_top(enabled: bool) { ALWAYS_ON_TOP.store(enabled, Ordering::Relaxed); }
 
 #[derive(Clone, Serialize)]
 struct MenuAction { id: String, value: Option<String> }
@@ -103,7 +99,7 @@ fn build_menu(app: &AppHandle, v: &View) -> gtk::Menu {
         ("Skip Split", "skip", active && v.index.unwrap_or(0) < v.rows.len().saturating_sub(1)),
     ] { add(&control, app, label, "action", Some(id.into()), enabled, None); }
     let comparison = branch(&menu, "Compare Against");
-    for name in &v.comparisons { add(&comparison, app, name, "compare", Some(name.clone()), true, Some(name == &v.comparison)); }
+    for name in &v.active_comparisons { add(&comparison, app, name, "compare", Some(name.clone()), true, Some(name == &v.comparison)); }
     let timing = branch(&menu, "Timing Method");
     for (label, method) in [("Real Time", "RealTime"), ("Game Time", "GameTime")] {
         add(&timing, app, label, "action", Some(method.into()), true, Some(v.method == method));
@@ -113,13 +109,13 @@ fn build_menu(app: &AppHandle, v: &View) -> gtk::Menu {
     add(&menu, app, "Open Splits…", "open_splits", None, !active, None);
     add(&menu, app, "Save Splits", "save_splits", None, v.has_run, None);
     add(&menu, app, "Save Splits As…", "save_splits_as", None, v.has_run, None);
+    add(&menu, app, "Close Splits", "close_splits", None, v.has_run && !active, None);
     sep(&menu);
     add(&menu, app, "Edit Layout…", "edit_layout", None, true, None);
     add(&menu, app, "Open Layout…", "open_layout", None, true, None);
     add(&menu, app, "Save Layout…", "save_layout", None, true, None);
     sep(&menu);
     add(&menu, app, "Settings…", "settings", None, true, None);
-    add(&menu, app, "Always on Top", "always_on_top", None, true, Some(ALWAYS_ON_TOP.load(Ordering::Relaxed)));
     add(&menu, app, "Exit", "exit", None, true, None);
     menu
 }
@@ -171,6 +167,7 @@ pub fn native_popup_fallback(app: AppHandle, x: i32, y: i32) -> Result<(), Strin
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else { return Ok(()); };
     let parent = window.gtk_window()?;
+    lock_timer_height(&parent,120,56);
     // Do not dismiss on focus-out: GTK's own native popup may temporarily
     // take keyboard focus from the parent. Its menu shell handles dismissal,
     // and a genuinely broken external grab is handled on the menu itself.
@@ -328,4 +325,76 @@ mod popup_tests {
         assert!(!external_grab_lost(true, true));
         assert!(external_grab_lost(false, false)); // external interruption
     }
+}
+
+// Display the reset confirmation using the current desktop GTK theme.
+pub(crate) async fn reset_question(app: AppHandle) -> Result<Option<crate::ResetChoice>, String> {
+    timer_question(app,"Update Times?","You have beaten some of your best times.\nDo you want to update them?","Yes","No").await
+}
+pub(crate) async fn close_splits_question(app:AppHandle)->Result<Option<crate::ResetChoice>,String>{
+    timer_question(app,"Close Splits?","Save changes to the splits before closing?","Save","Don't Save").await
+}
+async fn timer_question(app:AppHandle,title:&'static str,message:&'static str,yes:&'static str,no:&'static str)->Result<Option<crate::ResetChoice>,String>{
+    use crate::ResetChoice;
+    let (send, receive) = futures_channel::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else { let _ = send.send(Some(ResetChoice::Cancel)); return; };
+        let Ok(parent) = window.gtk_window() else { let _ = send.send(Some(ResetChoice::Cancel)); return; };
+        if !begin_modal_editor() { let _ = send.send(None); return; }
+        let dialog = gtk::MessageDialog::new(
+            Some(&parent), gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Question, gtk::ButtonsType::None,
+            message,
+        );
+        dialog.set_title(title);
+        dialog.add_button(yes, gtk::ResponseType::Yes);
+        dialog.add_button(no, gtk::ResponseType::No);
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.set_default_response(gtk::ResponseType::Yes);
+        let sender = Rc::new(RefCell::new(Some(send)));
+        let response_sender = sender.clone();
+        dialog.connect_response(move |d, response| {
+            let choice = match response {
+                gtk::ResponseType::Yes => ResetChoice::Yes,
+                gtk::ResponseType::No => ResetChoice::No,
+                _ => ResetChoice::Cancel,
+            };
+            if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(Some(choice)); }
+            d.hide();
+            let d = d.clone();
+            glib::idle_add_local_once(move || unsafe { d.destroy() });
+        });
+        dialog.connect_destroy(move |_| {
+            finish_modal_editor();
+            if let Some(send) = sender.borrow_mut().take() { let _ = send.send(Some(ResetChoice::Cancel)); }
+        });
+        dialog.show_all();
+        dialog.present();
+    }).map_err(|e| e.to_string())?;
+    receive.await.map_err(|_| "Confirmation closed unexpectedly".into())
+}
+
+// The content determines height. Geometry hints also prevent compositor / WM
+// keyboard or border resize gestures from changing it manually.
+pub(crate) fn lock_timer_height(parent:&gtk::ApplicationWindow,min_width:i32,height:i32){
+    let height=height.max(44);
+    let geometry=gdk::Geometry::new(min_width,height,32767,height,0,0,1,1,0.0,0.0,gdk::Gravity::NorthWest);
+    parent.set_geometry_hints(None::<&gtk::Widget>,Some(&geometry),gdk::WindowHints::MIN_SIZE|gdk::WindowHints::MAX_SIZE);
+}
+pub(crate) fn resize_timer(parent:&gtk::ApplicationWindow,width:i32,height:i32,min_width:i32){
+    lock_timer_height(parent,min_width,height);
+    parent.resize(width.max(min_width),height.max(44));
+}
+#[tauri::command]
+pub async fn set_timer_size(app:AppHandle,width:i32,height:i32,min_width:i32)->Result<(),String>{
+    let(send,recv)=futures_channel::oneshot::channel();
+    let handle=app.clone();
+    app.run_on_main_thread(move||{
+        let result=handle.get_webview_window("main").ok_or_else(||"Timer window not found".to_string())
+            .and_then(|w|w.gtk_window().map_err(|e|e.to_string()))
+            .map(|parent|resize_timer(&parent,width.clamp(120,32767),height.clamp(44,32767),min_width.clamp(120,220)));
+        let _=send.send(result);
+    }).map_err(|e|e.to_string())?;
+    recv.await.map_err(|_|"Could not update timer geometry".to_string())?
 }

@@ -64,8 +64,8 @@ test("legacy Title settings and previous global attempt-count preference migrate
 test("preview tracks completed attempts without counting resets or double counting",()=>{
  let now=0;const e=new PreviewEngine(()=>now);
  e.newRun("Game","Category",["Finish"]);e.action("split");now=10;e.action("split");
- assert.equal(e.state().finishedRuns,1);e.action("reset");assert.equal(e.state().finishedRuns,1);
- e.action("split");now=12;e.action("reset");assert.equal(e.state().finishedRuns,1);
+ assert.equal(e.state().finishedRuns,1);e.action("reset");e.resolveReset("yes");assert.equal(e.state().finishedRuns,1);
+ e.action("split");now=12;e.action("reset");e.resolveReset("yes");assert.equal(e.state().finishedRuns,1);
  e.action("split");now=15;e.action("split");assert.equal(e.state().finishedRuns,2);e.action("discard");assert.equal(e.state().finishedRuns,1);
  assert.equal(previewExtendedCategory("Co-op",{region:"USA",platform:"PC",variables:{mode:"No SLA"}},7),"Co-op (No SLA, USA, PC)");
  assert.equal(previewGameIcon("invalid"),null);

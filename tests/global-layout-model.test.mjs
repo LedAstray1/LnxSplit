@@ -84,16 +84,28 @@ test("mouse passthrough is only active during an unfocused running attempt outsi
  assert.equal(shouldIgnoreMouse({ignoreMouse:false},{phase:"Running"},false),false);
 });
 
-test("desktop transparency uses a transparent Tauri surface and a single timer alpha",()=>{
+test("native Wayland uses transparency, X11 and XWayland use an opaque surface",()=>{
  const config=JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json",import.meta.url),"utf8"));
  const window=config.app.windows.find(w=>w.label==="main");
+ assert.equal(window.create,false);
  assert.equal(window.transparent,true);assert.equal(window.backgroundColor,"#00000000");
+ const main=readFileSync(new URL("../src-tauri/src/main.rs",import.meta.url),"utf8");
+ assert.match(main,/config\.transparent=wayland/);
+ assert.match(main,/Color\(0,0,0,if wayland\{0\}else\{255\}\)/);
+ assert.match(main,/WebviewWindowBuilder::from_config\(app,&config\)/);
+ assert.match(main,/initialization_script\("window\.__LNXSPLIT_OPAQUE_WINDOW__ = true;"\)/);
+ const stored=globalLayoutSettings({opacity:25});
+ assert.equal(layoutOpacity(stored,true),1);
+ assert.equal(layoutOpacity(stored,false),.25);
+ assert.equal(stored.opacity,25);
+ assert.equal(globalLayoutSchema(true).flatMap(g=>g.fields).find(f=>f.key==="opacity").disabled,true);
+ assert.equal(globalLayoutSchema(false).flatMap(g=>g.fields).find(f=>f.key==="opacity").disabled,false);
  const css=readFileSync(new URL("../ui/style.css",import.meta.url),"utf8");
  assert.match(css,/html,body\{[^}]*background:transparent/);
  assert.match(css,/#timer-window:is\(\.drop-shadows,\.text-outlines\)[^}]*filter:var\(--text-filters,none\)/);
  assert.doesNotMatch(css,/-webkit-text-stroke:/);
  const js=readFileSync(new URL("../ui/app.js",import.meta.url),"utf8");
- assert.match(js,/el\.style\.opacity=String\(layoutOpacity\(settings\)\)/);
+ assert.match(js,/el\.style\.opacity=String\(layoutOpacity\(settings,opaqueWindow\)\)/);
  const native=readFileSync(new URL("../src-tauri/src/layout_editor.rs",import.meta.url),"utf8");
  assert.doesNotMatch(native,/set_opacity\(/);
 });
