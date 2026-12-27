@@ -54,13 +54,14 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .lc-detailed .lc-clock{background:transparent;padding:0;flex:1;min-width:0}
 .lc-detailed .lc-clock-main{font-size:min(var(--component-size),20vw)!important}
 .lc-detailed .lc-clock-fraction{font-size:min(calc(var(--component-size)*var(--fraction-ratio)),11vw)!important}
-.lc-detailed-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-detailed-name{flex:1 1 auto;min-width:0;align-self:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-detailed-top .lc-attempt-clock{flex:0 0 auto;margin-left:auto;max-width:100%}
 .lc-detailed-icon{object-fit:contain;flex-shrink:0}
 .lc-comparisons{min-width:0;flex:1;display:grid;grid-template-columns:minmax(0,max-content) max-content;justify-content:start;align-items:baseline;column-gap:6px;row-gap:2px}
 .lc-comparison{display:contents;white-space:nowrap}
 .lc-comparison-label{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .lc-comparison-time{flex-shrink:0;font-variant-numeric:tabular-nums}
-.lc-detailed-bottom .lc-segment-clock{flex:0 0 auto}
+.lc-detailed-bottom .lc-segment-clock{flex:0 0 auto;margin-left:auto}
 .timer-settings-preview fieldset{border:1px solid #555;padding:8px;margin:8px 0}
 .timer-settings-preview{max-height:90vh}
 /* Browser fallback mirrors the native notebook's actual component tabs. */
@@ -96,10 +97,10 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .inline-background-row>[hidden]{display:none!important}
 
 /* Comparison Time: fixed component height keeps native geometry in sync with the preview. */
-.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
-.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
-.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+.lc-previous-segment[data-component=previous],.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
+.lc-previous-segment .lc-previous-segment-label,.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lc-previous-segment .lc-value,.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
+.lc-previous-segment.two-rows,.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
 
 /* Global layout appearance applies only to the timer, never GTK dialogs. */
 #timer-window:not(.empty){position:relative;isolation:isolate;background:var(--layout-background,var(--base));font-family:var(--text-font-family);font-weight:var(--text-font-weight);font-style:var(--text-font-style);font-size:var(--text-font-size);color:var(--text)}
@@ -115,8 +116,8 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty) .lc-game{font-weight:var(--text-font-weight);font-size:calc(var(--text-font-size)*1.12)}
 #timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-clock{font-family:var(--timer-font-family);font-style:var(--timer-font-style);font-weight:var(--timer-font-weight)}
-#timer-window:not(.empty) :is(.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
-#timer-window:not(.empty) :is(.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
+#timer-window:not(.empty) :is(.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
+#timer-window:not(.empty) :is(.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{font-size:var(--text-font-size)}
 #timer-window:not(.empty) .lc-separator{background:var(--separators)}
 #timer-window:not(.empty) .split.thin-separator{border-bottom-color:var(--thinSeparators)}
@@ -130,7 +131,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 
 /* Composite the outline strictly outside the glyph, then add the offset
    shadow behind the complete glyph. Gradient fills are never stroked over. */
-#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span){
+#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span,.lc-previous-segment>span){
   filter:var(--text-filters,none);
 }
 
@@ -139,3 +140,6 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window.empty .lc-clock-main{font-size:min(calc(44px * var(--clock-font-scale,1)),78vh,20vw)}
 #timer-window.empty .lc-clock-fraction{font-size:min(calc(29px * var(--clock-font-scale,1)),52vh,13vw)}
 .inline-background-row>input[type=number]{flex:0 0 65px;min-width:0;width:65px;background:#1e1e1e;border:1px solid #555;padding:5px}
+
+.inline-background-row>input[type=text]{flex:0 1 154px;min-width:0;background:#1e1e1e;border:1px solid #555;padding:5px}
+:is(.lc-previous-segment,.lc-delta,.lc-possible-time-save).two-rows .lc-value{min-height:1.1em}

@@ -3,7 +3,7 @@ import {backgroundRow} from "./timer-model.js";
 // Global settings use the same flat document as the original layout colors.
 export const GLOBAL_DEFAULTS=Object.freeze({
  base:"#202020",base2:"#303030",backgroundMode:"plain",opacity:100,
- timerFont:"Sans Bold 36",timesFont:"Sans Bold 12",textFont:"Sans 12",useSystemFonts:false,
+ timerFont:"Sans Bold 36",timesFont:"Sans Bold 12",textFont:"Sans 12",timerFontSize:36,timesFontSize:12,textFontSize:12,useSystemFonts:false,
  timerSystemStyle:"bold",timerSystemSize:36,timesSystemStyle:"bold",timesSystemSize:12,textSystemStyle:"regular",textSystemSize:12,antiAliasing:true,dropShadows:true,
  bestSegment:"#d8af1f",rainbowBest:false,ahead:"#00cc36",aheadLosing:"#52cc73",behindGaining:"#cc5c52",behind:"#cc1200",
  notRunning:"#acacac",personalBest:"#16a6ff",paused:"#7a7a7a",text:"#ffffff",thinSeparators:"#88888855",separators:"#777777",textOutlines:"#00000000",shadows:"#000000cc",
@@ -16,9 +16,10 @@ export const FONT_STYLES=[
  ["semibold","Semibold"],["semiboldItalic","Semibold Italic"],["bold","Bold"],["boldItalic","Bold Italic"],["heavy","Heavy"],["heavyItalic","Heavy Italic"]
 ];
 const fontFields=(role,label)=>[
- f(role+"Font",label,"font",{visibleWhen:["useSystemFonts",false]}),
- f(role+"SystemStyle","Style","select",{options:FONT_STYLES,inlineGroup:label,rowVisibleWhen:["useSystemFonts",true]}),
- f(role+"SystemSize","Size","number",{min:6,max:role==="timer"?72:30,inlineGroup:label})
+ f(role+"Font",label,"font",{inlineGroup:label,visibleWhen:["useSystemFonts",false],fontFaceOnly:true}),
+ f(role+"FontSize","Size","number",{min:6,max:role==="timer"?72:30,inlineGroup:label,visibleWhen:["useSystemFonts",false]}),
+ f(role+"SystemStyle","Style","select",{options:FONT_STYLES,inlineGroup:label,visibleWhen:["useSystemFonts",true]}),
+ f(role+"SystemSize","Size","number",{min:6,max:role==="timer"?72:30,inlineGroup:label,visibleWhen:["useSystemFonts",true]})
 ];
 const slider=(k,l,min,max,depends)=>f(k,l,"slider",{min,max,depends});
 export function globalLayoutSchema(){
@@ -45,10 +46,10 @@ export function globalLayoutSettings(raw={}){
   let v=raw?.[f.key];
   // Initialize the independent system style/size from the existing chosen
   // font once, without replacing that font when the checkbox is toggled.
-  const match=f.key.match(/^(timer|times|text)System(Style|Size)$/);
+  const match=f.key.match(/^(timer|times|text)(?:System(Style|Size)|Font(Size))$/);
   if(v==null&&match&&typeof raw?.[match[1]+"Font"]==="string"){
    const p=fontProperties(raw[match[1]+"Font"]);
-   v=match[2]==="Size"?Math.round(p.size*3/4):styleFromFont(p);
+   v=match[2]==="Style"?styleFromFont(p):Math.round(p.size*3/4);
   }
   out[f.key]=f.kind==="color"?typeof v==="string"&&/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v)?v:f.value:
    f.kind==="check"?typeof v==="boolean"?v:f.value:
@@ -76,7 +77,7 @@ function styleFromFont(f){
 }
 export function layoutFont(layout,role,systemFamily="system-ui"){
  const custom=fontProperties(layout?.[role+"Font"]||GLOBAL_DEFAULTS[role+"Font"]);
- if(!layout?.useSystemFonts)return {...custom,size:Math.min(role==="timer"?96:40,custom.size)};
+ if(!layout?.useSystemFonts){const pt=layout?.[role+"FontSize"];return {...custom,size:Math.min(role==="timer"?96:40,Math.max(8,Number.isFinite(pt)?pt*4/3:custom.size))};}
  const style=layout[role+"SystemStyle"]||GLOBAL_DEFAULTS[role+"SystemStyle"];
  const italic=/italic/i.test(style),base=style==="italic"?"regular":style.replace(/Italic$/,"");
  const weight=({light:300,regular:400,medium:500,semibold:600,bold:700,heavy:900})[base]||400;

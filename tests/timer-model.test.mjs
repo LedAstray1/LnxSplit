@@ -80,6 +80,7 @@ test("all fill controls form one row and show only the required color swatches",
    const names=new Set(group.fields.map(f=>f.inlineGroup).filter(Boolean));
    for(const name of names){
     const fields=group.fields.filter(f=>f.inlineGroup===name);
+    if(!fields.some(f=>f.kind==="color"))continue;
     assert.deepEqual(fields.map(f=>f.kind),["color","color","select"]);
     assert.equal(group.fields.indexOf(fields[2])-group.fields.indexOf(fields[0]),2);
     const [first,second,mode]=fields;
@@ -97,4 +98,18 @@ test("all fill controls form one row and show only the required color swatches",
  assert.equal(cfg.backgroundColor2,"#abcdef");
  assert.deepEqual(timerParts(35,"minutes","0"),["0:35",""]);
  assert.deepEqual(timerParts(35,"compact","2"),["35",".00"]);
+});
+
+test("main and segment timer format and fraction selectors share one row",()=>{
+ for(const kind of ["timer","detailed"]){
+  const groups=timerSchema(kind);
+  const pairs=groups.map(group=>group.fields.filter(f=>f.inlineGroup==="Timer Format")).filter(fields=>fields.length);
+  assert.equal(pairs.length,kind==="timer"?1:2);
+  assert.deepEqual(pairs[0].map(f=>f.key),["format","digits"]);
+  if(kind==="detailed")assert.deepEqual(pairs[1].map(f=>f.key),["segmentFormat","segmentDigits"]);
+  for(const pair of pairs){assert.deepEqual(pair.map(f=>f.kind),["select","select"]);assert.equal(pair[0].options[0][0],"compact");assert.equal(pair[1].options[2][0],"2");}
+ }
+ const cfg=timerSettings("detailed",{format:"hours2",digits:"3",segmentFormat:"seconds",segmentDigits:"0"});
+ assert.deepEqual(timerParts(12.345,cfg.format,cfg.digits),["00:00:12",".345"]);
+ assert.deepEqual(timerParts(4.32,cfg.segmentFormat,cfg.segmentDigits),["04",""]);
 });

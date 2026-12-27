@@ -75,7 +75,7 @@ export function possibleTimeSave(view,c){
  }else if(start<rows.length)value=segment(start);
  const label=(c.showTotal?"Total Possible Time Save":"Possible Time Save")+(c.comparison!=="current"?" ("+comparison+")":"");
  const digits=c.dropDecimals&&value>=60?"0":c.accuracy;
- return {label,value,text:value===null?"—":timerParts(value,"compact",digits).join("")};
+ return {label,value,text:view.phase==="NotRunning"?"":value===null?"—":timerParts(value,"compact",digits).join("")};
 }
 export function legacyPossibleTimeSaveSettings(xml){
  if(typeof DOMParser==="undefined"||!xml)return {};

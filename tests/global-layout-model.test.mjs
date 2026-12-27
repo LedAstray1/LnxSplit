@@ -114,8 +114,8 @@ test("system font mode hides family pickers, applies independent styles and size
  assert.equal(custom.timesSystemStyle,"bold");assert.equal(custom.timesSystemSize,14);
  const system=normalizeLayout({...custom,useSystemFonts:true,timerSystemStyle:"boldItalic",timerSystemSize:48,textSystemStyle:"medium",textSystemSize:20});
  assert.equal(fieldVisible(get("timerFont"),system),false);
- assert.equal(fieldVisible({visibleWhen:get("timerSystemStyle").rowVisibleWhen},system),true);
- assert.equal(fieldVisible({visibleWhen:get("timerSystemStyle").rowVisibleWhen},custom),false);
+ assert.equal(fieldVisible(get("timerSystemStyle"),system),true);
+ assert.equal(fieldVisible(get("timerSystemStyle"),custom),false);
  assert.deepEqual(layoutFont(system,"timer","Inter"),{family:"Inter",weight:700,style:"italic",size:64});
  assert.deepEqual(layoutFont(system,"text","Inter"),{family:"Inter",weight:500,style:"normal",size:20*4/3});
  assert.equal(timerFontScale(system),64/48);
@@ -132,4 +132,21 @@ test("glyph shadows are offset and outline is outside the original fill, indepen
  const html=readFileSync(new URL("../ui/index.html",import.meta.url),"utf8");
  assert.match(html,/in="coloredOutline" in2="SourceAlpha" operator="out"/);
  assert.match(html,/<feMergeNode in="outsideOnly"\/><feMergeNode in="SourceGraphic"\/>/);
+});
+
+test("custom font sizes migrate from descriptions and are independently adjustable in the same row",()=>{
+ const custom=normalizeLayout({timerFont:"Tahoma Bold 36",timesFont:"DejaVu Sans Bold 14",textFont:"Noto Sans Italic 13"});
+ assert.equal(custom.timerFontSize,36);assert.equal(custom.timesFontSize,14);assert.equal(custom.textFontSize,13);
+ const fields=globalLayoutSchema().flatMap(g=>g.fields),get=k=>fields.find(f=>f.key===k);
+ assert.equal(get("timerFont").inlineGroup,get("timerFontSize").inlineGroup);
+ assert.equal(get("timerFont").fontFaceOnly,true);
+ assert.equal(fieldVisible(get("timerFontSize"),custom),true);
+ assert.equal(fieldVisible(get("timerSystemSize"),custom),false);
+ const resized=normalizeLayout({...custom,timerFontSize:48,timesFontSize:24,textFontSize:24});
+ assert.equal(layoutFont(resized,"timer").size,64);
+ assert.equal(layoutFont(resized,"text").family,"Noto Sans");
+ assert.equal(comparisonTimeHeight({twoRows:true},resized),79);
+ assert.equal(layoutFont({...resized,useSystemFonts:true},"timer").size,48);
+ assert.equal(layoutFont({...resized,useSystemFonts:false,timerFont:"Other Regular 10"},"timer").size,64);
+ assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(resized))),resized);
 });

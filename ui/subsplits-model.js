@@ -3,9 +3,16 @@ import {splitViewport,splitScrollPlan} from "./splits-model.js";
 export function splitName(raw=""){
  let name=String(raw).trim(),sub=name.startsWith("-");
  name=name.replace(/^-\s*/,"");
- const match=name.match(/^\{([^}]+)\}\s*(.*)$/);
+ const match=name.match(/^\{([^}]*)\}\s*(.*)$/);
  if(match){name=match[2].replace(/^-\s*/,"").trim();return {name:name||match[1],section:match[1].trim(),sub};}
  return {name,sub,section:null};
+}
+// Detailed Timer uses the same visible split names as the Subsplits
+// list, and never exposes raw section markers or idle annotations.
+export function detailedTimerAnnotations(view,settings){
+ const active=view?.phase!=null&&view.phase!=="NotRunning";
+ const name=active&&settings.showName?splitName(view.timerDetails?.segmentName??"").name:"";
+ return {active,name,showName:!!name};
 }
 export function sectionsFor(rows){
  const groups=[];let start=0;

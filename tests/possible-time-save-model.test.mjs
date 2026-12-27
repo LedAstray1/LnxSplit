@@ -11,14 +11,15 @@ test("per-segment savings and remaining savings decrease as a run progresses",()
  e.newRun("Game","Category",["A","B","C"]);
  [20,45,70].forEach((target,i)=>Object.assign(e.rows[i],{target,best:[18,21,23][i]}));
  const get=(raw={})=>possibleTimeSave(e.state(),possibleTimeSaveSettings(raw));
- assert.equal(get().text,"2.00");assert.equal(get({showTotal:true}).text,"8.00");
+ assert.equal(get().text,"");assert.equal(get({showTotal:true}).text,"");
+ assert.equal(get().value,2);assert.equal(get({showTotal:true}).value,8);
  e.action("split");now=19;assert.equal(get().text,"1.00");assert.equal(get({showTotal:true}).text,"7.00");
  now=20;e.action("split");assert.equal(get().text,"4.00");assert.equal(get({showTotal:true}).text,"6.00");
  now=43;assert.equal(get().text,"2.00");assert.equal(get({showTotal:true}).text,"4.00");
  e.action("pause");now=50;assert.equal(get().text,"2.00");
  e.action("pause");now=52;e.action("split");assert.equal(get().text,"2.00");
  now=85;e.action("split");assert.equal(get().text,"—");assert.equal(get({showTotal:true}).text,"0.00");
- e.action("discard");assert.equal(get({showTotal:true}).text,"8.00");
+ e.action("discard");assert.equal(get({showTotal:true}).text,"");
 });
 test("comparison choice and active timing method are independent and saved golds cannot yield negative savings",()=>{
  const e=new PreviewEngine(()=>0);e.newRun("Game","Category",["A","B"]);
@@ -29,9 +30,9 @@ test("comparison choice and active timing method are independent and saved golds
  e.compare("Best Segments");assert.equal(get({showTotal:true}).value,0);
  e.action("GameTime");assert.equal(get({comparison:"Personal Best",showTotal:true}).value,8);
  assert.equal(get({comparison:"Best Segments",showTotal:true}).value,0);
- assert.equal(get({comparison:"Missing"}).text,"—");
+ assert.equal(get({comparison:"Missing"}).value,null);
  e.rows[0].gameBest=null;
- assert.equal(get({comparison:"Personal Best"}).text,"—");
+ assert.equal(get({comparison:"Personal Best"}).value,null);
  assert.equal(get({comparison:"Personal Best",showTotal:true}).value,3);
 });
 test("missing comparisons and skipped preceding splits do not invent measurements",()=>{
@@ -41,7 +42,7 @@ test("missing comparisons and skipped preceding splits do not invent measurement
  assert.equal(possibleTimeSave({...view,index:2},possibleTimeSaveSettings({})).text,"—");
 });
 test("precision, one minute cutoff, background controls and separate text colors",()=>{
- const view={phase:"NotRunning",method:"RealTime",comparison:"PB",rows:[{target:80.234,best:10}]};
+ const view={phase:"Running",index:0,time:0,method:"RealTime",comparison:"PB",rows:[{target:80.234,best:10}]};
  const get=raw=>possibleTimeSave(view,possibleTimeSaveSettings(raw));
  assert.equal(get({accuracy:"3"}).text,"1:10.234");
  assert.equal(get({dropDecimals:true,accuracy:"3"}).text,"1:10");

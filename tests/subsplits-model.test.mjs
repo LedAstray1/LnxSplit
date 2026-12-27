@@ -123,3 +123,15 @@ test("Thin Separators are off for new Subsplits without changing Splits or saved
  assert.equal(normalizeSplits().thinSeparators,true);
  assert.equal(normalizeSplits({thinSeparators:true},{},"subsplits").thinSeparators,true);
 });
+
+import {detailedTimerAnnotations} from "../ui/subsplits-model.js";
+test("detailed timer annotations use visible split names and disappear on idle/reset",()=>{
+ const settings={showName:true};
+ for(const [raw,expected] of [["-Calibration","Calibration"],["{Intro} Lobby 1","Lobby 1"],["-{Team Building} - Laser Crusher","Laser Crusher"],["{} Finish","Finish"],["Map - Exit","Map - Exit"],["{Chapter}","Chapter"]]){
+  const v={phase:"Running",timerDetails:{segmentName:raw}};
+  assert.deepEqual(detailedTimerAnnotations(v,settings),{active:true,name:expected,showName:true});
+  for(const phase of ["Paused","Ended"])assert.equal(detailedTimerAnnotations({...v,phase},settings).name,expected);
+  assert.deepEqual(detailedTimerAnnotations({...v,phase:"NotRunning"},settings),{active:false,name:"",showName:false});
+  assert.deepEqual(detailedTimerAnnotations(v,{showName:false}),{active:true,name:"",showName:false});
+ }
+});

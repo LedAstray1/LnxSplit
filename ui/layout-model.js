@@ -1,4 +1,5 @@
 import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
+import {previousSegmentSettings,legacyPreviousSegmentSettings} from "./previous-segment-model.js";
 import {possibleTimeSaveSettings,legacyPossibleTimeSaveSettings} from "./possible-time-save-model.js";
 import {deltaSettings,legacyDeltaSettings} from "./delta-model.js";
 import {currentComparisonSettings,legacyCurrentComparisonSettings} from "./current-comparison-model.js";
@@ -61,6 +62,7 @@ export function normalizeLayout(s={}){
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.currentcomparison.dll")c={...c,kind:"currentComparison"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.delta.dll")c={...c,kind:"delta"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.possibletimesave.dll")c={...c,kind:"possibleTimeSave"};
+    if(c.kind==="previous")return {...c,settings:previousSegmentSettings({...legacyPreviousSegmentSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="possibleTimeSave")return {...c,settings:possibleTimeSaveSettings({...legacyPossibleTimeSaveSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="delta")return {...c,settings:deltaSettings({...legacyDeltaSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="currentComparison")return {...c,settings:currentComparisonSettings({...legacyCurrentComparisonSettings(c.legacyXml),...c.settings},out)};

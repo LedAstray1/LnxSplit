@@ -70,7 +70,7 @@ export function deltaComponent(view,c){
   if(value!==null&&prior===null)prior=0;
  }
  const label=c.overrideLabel?(c.differentLabelWhenAhead&&value!==null&&value<0?c.labelWhenAhead:c.label):(c.comparison==="current"?"Delta":"Delta ("+comparison+")");
- return {label,value,prior,live,text:value===null?"—":formatColumn(value,true,c)};
+ return {label,value,prior,live,text:view.phase==="NotRunning"?"":value===null?"—":formatColumn(value,true,c)};
 }
 
 export function legacyDeltaSettings(xml){

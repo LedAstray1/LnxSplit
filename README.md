@@ -227,9 +227,28 @@ always used. Background, comparison, two rows, independent label/value colors,
 and accuracy (hundredths by default) can be adjusted with live preview.
 Legacy Possible Time Save DLL entries and common settings are imported.
 
+### Previous Segment (Information)
+
+Previous Segment supports its own background, selected comparison, one-/two-row
+layout and label color. It displays the gain or loss across the previous
+measured interval and switches to Live Segment if the current interval is
+losing time. Optionally append the possible time save with independent accuracy.
+Its delta uses the global semantic colors and defaults to tenths with decimals
+dropped at a minute. Legacy Previous Segment settings are imported.
+
+When no attempt has started or after reset, the numeric values of Delta,
+Previous Segment, and Possible Time Save are blank. Detailed Timer hides its comparison labels, comparison times and optional
+split name until the attempt begins. The split name is displayed beside the
+main clock, using the same visible name as Subsplits (without its leading
+marker and section prefix). Each Timer Format row contains the separate
+whole-time format and fractional precision selectors.
+
 ### Global Layout settings
 
 Open Edit Layout → Layout, or the Layout tab of any component's settings.
+Custom font family/style selection and point size are separate controls in the
+Fonts section, as are the system font style and size. Older custom sizes are
+migrated from their font descriptions; switching font modes preserves both sets.
 Global Background (solid and gradients),
 window opacity, Timer / Times / Text fonts, semantic colors, separators,
 shadows and outlines are shared by components. Component color overrides

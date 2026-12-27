@@ -229,23 +229,25 @@ pub struct PreviewGeometry {
     screen_height: i32,
     heights: std::collections::HashMap<String,i32>,
 }
-fn metric_height(two_rows:bool,global:&GlobalSettings,text_only:bool)->i32{
-    let size=|key:&str|global.get(key).and_then(Value::as_str).and_then(|f|f.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok()).filter(|n|n.is_finite()).map(|n|(n*4.0/3.0).clamp(8.0,40.0)).unwrap_or(16.0);
+fn layout_font_pt(global:&GlobalSettings,role:&str,default:f64,max:f64)->f64{
     let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
-    let system_size=|key:&str|global.get(key).and_then(Value::as_f64).unwrap_or(12.0).clamp(6.0,30.0)*4.0/3.0;
-    let text=if system{system_size("textSystemSize")}else{size("textFont")};
-    let time=if text_only{text}else if system{system_size("timesSystemSize")}else{size("timesFont")};
+    let size_key=format!("{}{}",role,if system{"SystemSize"}else{"FontSize"});
+    let font_key=format!("{}Font",role);
+    let pt=global.get(&size_key).and_then(Value::as_f64)
+        .or_else(||if system{None}else{global.get(&font_key).and_then(Value::as_str).and_then(|v|v.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok())});
+    pt.filter(|n|n.is_finite()).unwrap_or(default).clamp(6.0,max)
+}
+fn metric_height(two_rows:bool,global:&GlobalSettings,text_only:bool)->i32{
+    let text=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
+    let time=if text_only{text}else{layout_font_pt(global,"times",12.0,30.0)*4.0/3.0};
     if two_rows{((text+time)*1.1+8.0).ceil().max(48.0) as i32}else{(text.max(time)*1.1+8.0).ceil().max(28.0) as i32}
 }
 fn timer_font_scale(global:&GlobalSettings)->f64{
-    let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
-    let pt=if system{global.get("timerSystemSize").and_then(Value::as_f64)}
-        else{global.get("timerFont").and_then(Value::as_str).and_then(|v|v.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok())};
-    (pt.filter(|n|n.is_finite()).unwrap_or(36.0)*4.0/3.0).clamp(8.0,96.0)/48.0
+    layout_font_pt(global,"timer",36.0,72.0)*4.0/3.0/48.0
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -259,11 +261,11 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"|"possibleTimeSave"=>metric_height(b("twoRows",false),global,false),
+            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"=>metric_height(b("twoRows",false),global,false),
             "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
-            other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"previous"|"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
+            other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
         };
     }
     Some(height.clamp(44,if geometry.screen_height>44{geometry.screen_height}else{i32::MAX}))
@@ -576,6 +578,16 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
+    }
+    #[test]
+    fn previous_segment_and_separate_custom_font_sizes() {
+        assert_eq!(legacy_kind("Components/LiveSplit.PreviousSegment.dll").0,"previous");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("previous")];
+        let global=json!({"timerFont":"Sans Bold 36","timerFontSize":48,"textFont":"Sans 12","textFontSize":24,"timesFontSize":24}).as_object().unwrap().clone();
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(96+44));
+        entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(96+79));
     }
     #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {

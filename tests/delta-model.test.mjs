@@ -12,7 +12,7 @@ test("delta holds a completed split and updates live when the current segment lo
  e.newRun("Game","Category",["A","B","C"]);
  [20,45,70].forEach((target,i)=>Object.assign(e.rows[i],{target,best:[18,21,23][i]}));
  const cfg=deltaSettings();
- assert.equal(deltaComponent(e.state(),cfg).text,"—");
+ assert.equal(deltaComponent(e.state(),cfg).text,"");
  e.action("split");now=12;assert.equal(deltaComponent(e.state(),cfg).text,"—");
  now=17;e.action("split");
  assert.deepEqual(deltaComponent(e.state(),cfg),{label:"Delta",value:-3,prior:0,live:false,text:"−3.0"});
@@ -22,7 +22,7 @@ test("delta holds a completed split and updates live when the current segment lo
  now=46;d=deltaComponent(e.state(),cfg);assert.equal(d.text,"+1.0");assert.equal(deltaColor(d.value,d.prior,{}),"var(--behind)");
  e.action("split");now=68;e.action("split");
  d=deltaComponent(e.state(),cfg);assert.equal(d.value,-2);assert.equal(d.live,false);
- e.action("discard");assert.equal(deltaComponent(e.state(),cfg).text,"—");
+ e.action("discard");assert.equal(deltaComponent(e.state(),cfg).text,"");
 });
 test("delta follows current comparison or a fixed comparison; uses game time and ignores missing pairs",()=>{
  const row=(actual,pb,best)=>({realTime:{actual,comparisons:{"Personal Best":{split:pb},"Best Segments":{split:best}}},gameTime:{actual,comparisons:{"Personal Best":{split:pb},"Best Segments":{split:best}}}});

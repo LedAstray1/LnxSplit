@@ -8,6 +8,10 @@ const color=(key,label,value,more={})=>field(key,label,"color",value,more);
 const font=(key,label,value,more={})=>field(key,label,"font",value,more);
 const format=options(["compact","1"],["seconds","01"],["minutes","0:01"],["minutes2","00:01"],["hours","0:00:01"],["hours2","00:00:01"]);
 const fractions=options(["0","Seconds"],["1",".2"],["2",".23"],["3",".234"]);
+const timerFormatRow=(main,decimals)=>[
+ select(main,"Timer Format","compact",format,{inlineGroup:"Timer Format"}),
+ select(decimals,"Decimals","2",fractions,{inlineGroup:"Timer Format"})
+];
 const accuracy=options(["0","Seconds"],["1","Tenths"],["2","Hundredths"],["3","Milliseconds"]);
 const backgrounds=options(["plain","Plain"],["vertical","Vertical Gradient"],["horizontal","Horizontal Gradient"],["transparent","Transparent"]);
 // All fill selectors share one labelled row. Hidden swatches retain their values.
@@ -27,11 +31,11 @@ export function timerSchema(kind,comparisons=[],size=62){
  select("method","Timing Method","current",options(["current","Current Timing Method"],["RealTime","Real Time"],["GameTime","Game Time"]))];
  const main=[check("overrideColor","Override Layout Settings",false),color("timerColor","Color","#a8a8a8",{depends:["overrideColor",true]}),
  check("gradient","Show Gradient",true),...(!detailed?[check("center","Align to Center",false)]:[]),
- select("format","Timer Format","compact",format),select("digits","Decimals","2",fractions),slider("decimalSize","Decimals Font Size",59,20,100)];
+ ...timerFormatRow("format","digits"),slider("decimalSize","Decimals Font Size",59,20,100)];
  if(!detailed)return [{label:"",fields:[...base,slider("height","Height",size+10,30,180)]},{label:"Timer",fields:main}];
  return [{label:"",fields:base},{label:"Segment Time Comparisons",fields:[check("hideSecond","Hide Comparison 2",false),select("comparison1","Comparison 1","current",choices),select("comparison2","Comparison 2","Best Segments",choices,{depends:["hideSecond",false]})]},
  {label:"",fields:[slider("height","Height",120,65,260),slider("segmentSize","Segment Timer Size",45,20,75)]},
- {label:"Timer",fields:main},{label:"Segment Timer",fields:[color("segmentColor","Color","#a8a8a8"),check("segmentGradient","Show Gradient",true),select("segmentFormat","Timer Format","compact",format),select("segmentDigits","Decimals","2",fractions),slider("segmentDecimalSize","Decimals Font Size",59,20,100)]},
+ {label:"Timer",fields:main},{label:"Segment Timer",fields:[color("segmentColor","Color","#a8a8a8"),check("segmentGradient","Show Gradient",true),...timerFormatRow("segmentFormat","segmentDigits"),slider("segmentDecimalSize","Decimals Font Size",59,20,100)]},
  {label:"Segment Labels",fields:[font("labelFont","Font","Sans 10"),color("labelColor","Color","#eeeeee")]},
  {label:"Segment Times",fields:[font("timeFont","Font","Sans Bold 10"),color("timeColor","Color","#eeeeee"),select("accuracy","Accuracy","2",accuracy)]},
  {label:"Icon",fields:[check("displayIcon","Display Icon",false),slider("iconSize","Size",45,16,100,{depends:["displayIcon",true]})]},
@@ -68,6 +72,7 @@ export function timerParts(t,format="compact",digits="2"){
  else main=format==="seconds"?pad(s):String(s);
  return [(t<0?"−":"")+main,d?"."+String(total%factor).padStart(d,"0"):""];
 }
+export function segmentComparisonText(time,phase,accuracy){return phase==="NotRunning"?"":timerParts(time,"minutes",accuracy).join("");}
 export function segmentComparison(details,choice,current){const name=choice==="current"?current:choice;return {name,time:details?.comparisons?.[name]??null};}
 // Only display labels are shortened. Comparison IDs remain full names.
 const standardShortNames=new Map([["Personal Best","PB"],["Best Segments","Best"],["World Record","WR"]]);

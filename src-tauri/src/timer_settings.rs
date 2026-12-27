@@ -17,6 +17,7 @@ struct Field {
     depends: Option<(String,Value)>,
     #[serde(default,rename="dependsAll")] depends_all: Vec<(String,Value)>,
     #[serde(default,rename="inlineGroup")] inline_group: Option<String>,
+    #[serde(default,rename="fontFaceOnly")] font_face_only: bool,
     #[serde(default,rename="visibleWhen")] visible_when: Option<(String,Value)>,
     #[serde(default,rename="rowVisibleWhen")] row_visible_when: Option<(String,Value)>,
 }
@@ -190,7 +191,14 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                     let a=w.clone();(w.upcast(),Box::new(move||Value::String(color_hex(a.rgba()))))
                 },
                 "font"=>{
-                    let w=gtk::FontButton::new();w.set_font(value.as_str().unwrap_or("Sans 10"));w.set_hexpand(true);
+                    let w=gtk::FontButton::new();
+                    if field.font_face_only {
+                        // Global fonts have a separate spin button for size.
+                        // Limit the native chooser to family and style.
+                        w.set_property("show-size",false);
+                        w.set_property("level",gtk::FontChooserLevel::STYLE);
+                    }
+                    w.set_font(value.as_str().unwrap_or("Sans 10"));w.set_hexpand(true);
                     let a=w.clone();(w.upcast(),Box::new(move||Value::String(a.font().map(|s|s.to_string()).unwrap_or_else(||"Sans 10".into()))))
                 },
                 _=>continue,
@@ -226,7 +234,9 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                 if columns==2{l.set_line_wrap(true);l.set_max_width_chars(24);l.set_hexpand(true);row.pack_start(&l,true,true,0);}
                 else{l.set_size_request(165,-1);row.pack_start(&l,false,false,0);}
             }
-            let expand=matches!(field.kind.as_str(),"select"|"slider"|"font"|"columns"|"number"|"text");
+            let compact_number=field.kind=="number"&&field.inline_group.is_some();
+            if compact_number{widget.set_size_request(70,-1);}
+            let expand=!compact_number&&matches!(field.kind.as_str(),"select"|"slider"|"font"|"columns"|"number"|"text");
             if columns==2&&field.kind=="color"{
                 widget.set_size_request(40,-1);
                 row.pack_end(&widget,false,false,0);
