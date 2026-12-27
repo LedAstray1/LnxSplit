@@ -7,7 +7,7 @@ mod catalog_ui;
 mod autosplitter;
 mod autosplitter_ui;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}};
 use tauri::{Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -55,10 +55,40 @@ struct TimerDetails {
     segment_icon_id: Option<usize>,
     segment_index: usize,
 }
+#[derive(Clone,Deserialize,Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphRequest {
+    comparison: String,
+    live_graph: bool,
+    flip_graph: bool,
+    show_best_segments: bool,
+}
+#[derive(Serialize)]
+struct GraphFrame {
+    settings: GraphRequest,
+    state: livesplit_core::component::graph::State,
+}
+fn graph_frames(timer:&Timer,requests:Vec<GraphRequest>)->Vec<GraphFrame>{
+    use livesplit_core::{component::graph,GeneralLayoutSettings};
+    let snapshot=timer.snapshot();
+    let layout=GeneralLayoutSettings::default();
+    requests.into_iter().take(128).map(|settings|{
+        let component=graph::Component::with_settings(graph::Settings{
+            comparison_override:if settings.comparison=="current"||settings.comparison.len()>200{None}else{Some(settings.comparison.clone())},
+            live_graph:settings.live_graph,
+            flip_graph:settings.flip_graph,
+            show_best_segments:settings.show_best_segments,
+            ..Default::default()
+        });
+        let state=component.state(&snapshot,&layout);
+        GraphFrame{settings,state}
+    }).collect()
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct View {
     has_run: bool,
+    graphs: Vec<GraphFrame>,
     game: String,
     category: String,
     metadata: serde_json::Value,
@@ -122,6 +152,7 @@ fn view(engine: &Engine) -> View {
     };
     View {
         has_run: engine.has_run,
+        graphs: Vec::new(),
         game: run.game_name().into(),
         category: run.category_name().into(),
         metadata: serde_json::json!({
@@ -206,8 +237,13 @@ fn game_icon(engine:State<'_,Shared>,id:usize)->Result<Option<String>,String>{
     Ok(image_data_url(icon.data()))
 }
 #[tauri::command]
-fn state(engine: State<'_, Shared>) -> Result<View, String> {
-    Ok(view(&*engine.lock().map_err(|e| e.to_string())?))
+fn state(engine: State<'_, Shared>,graphs:Option<Vec<GraphRequest>>) -> Result<View, String> {
+    let engine=engine.lock().map_err(|e|e.to_string())?;
+    let mut result=view(&engine);
+    if engine.has_run{
+        if let Some(requests)=graphs{if !requests.is_empty(){result.graphs=graph_frames(&engine.timer,requests);}}
+    }
+    Ok(result)
 }
 #[tauri::command]
 fn action(engine: State<'_, Shared>, name: String) -> Result<View, String> {
@@ -371,6 +407,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graph_frames_use_core_state_for_each_requested_comparison(){
+        let mut run=Run::new();run.push_segment(Segment::new("Finish"));
+        let timer=Timer::new(run).unwrap();
+        let request=|flip_graph|GraphRequest{comparison:"current".into(),live_graph:true,flip_graph,show_best_segments:false};
+        let frames=graph_frames(&timer,vec![request(false),request(true)]);
+        assert_eq!(frames.len(),2);
+        assert!(!frames[0].state.is_flipped);
+        assert!(frames[1].state.is_flipped);
+        assert!(!frames[0].state.points.is_empty());
+        let serialized=serde_json::to_value(&frames).unwrap();
+        assert_eq!(serialized[0]["settings"]["liveGraph"],true);
+        assert!(serialized[0]["state"]["points"].is_array());
+    }
     #[test]
     fn timer_advances_and_resets() {
         let mut run = Run::new();

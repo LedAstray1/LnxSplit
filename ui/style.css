@@ -186,3 +186,8 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .lc-world-record :is(.lc-world-record-by,.lc-world-record-author)[hidden]{display:none!important}
 .lc-world-record.centered.two-rows .lc-world-record-result{justify-content:center}
 #timer-window:not(.empty) .lc-world-record .lc-value{font-family:inherit;font-size:inherit;font-weight:inherit;font-style:inherit}
+
+/* Graph occupies exactly the requested component height and the full timer
+   width. The canvas backing store is adjusted for the current screen DPI. */
+.lc-graph{height:120px;min-height:0;flex-shrink:0;overflow:hidden;position:relative}
+.lc-graph canvas{display:block;width:100%;height:100%;pointer-events:none}

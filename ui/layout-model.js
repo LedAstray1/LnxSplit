@@ -1,3 +1,4 @@
+import {graphSettings,legacyGraphSettings} from "./graph-model.js";
 import {worldRecordSettings,legacyWorldRecordSettings} from "./world-record-model.js";
 import {totalPlaytimeSettings,legacyTotalPlaytimeSettings} from "./total-playtime-model.js";
 import {titleSettings,legacyTitleSettings} from "./title-model.js";
@@ -17,14 +18,14 @@ import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
   ["title","Title"],["splits","Splits"],["subsplits","Subsplits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
-  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["delta","Delta"],["possibleTimeSave","Possible Time Save"],["runPrediction","Run Prediction"],["text","Text"],["totalPlaytime","Total Playtime"],["worldRecord","World Record"],["separator","Separator"],["blank","Blank Space"],
+  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["delta","Delta"],["possibleTimeSave","Possible Time Save"],["runPrediction","Run Prediction"],["text","Text"],["totalPlaytime","Total Playtime"],["worldRecord","World Record"],["graph","Graph"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
 const defaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
  ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
- ["Information",["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime","worldRecord"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
+ ["Information",["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime","worldRecord"]],["Media",["graph"]],["Control",[]],["Other",["separator","blank"]]
 ];
 export const DEFAULTS=Object.freeze({
   ...GLOBAL_DEFAULTS,row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:GLOBAL_DEFAULTS.text,
@@ -73,6 +74,8 @@ export function normalizeLayout(s={}){
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.text.dll")c={...c,kind:"text"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.totalplaytime.dll")c={...c,kind:"totalPlaytime"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.worldrecord.dll")c={...c,kind:"worldRecord"};
+    if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.graph.dll")c={...c,kind:"graph"};
+    if(c.kind==="graph")return {...c,settings:graphSettings({...legacyGraphSettings(c.legacyXml),...c.settings})};
     if(c.kind==="worldRecord")return {...c,settings:worldRecordSettings({...legacyWorldRecordSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="totalPlaytime")return {...c,settings:totalPlaytimeSettings({...legacyTotalPlaytimeSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="title")return {...c,settings:titleSettings({...legacyTitleSettings(c.legacyXml),...c.settings},out)};
@@ -105,7 +108,7 @@ export function moveComponent(list,index,to){
 }
 const dlls=new Map([
  ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","subsplits"],
- ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],["livesplit.delta.dll","delta"],["livesplit.possibletimesave.dll","possibleTimeSave"],["livesplit.runprediction.dll","runPrediction"],["livesplit.text.dll","text"],["livesplit.totalplaytime.dll","totalPlaytime"],["livesplit.worldrecord.dll","worldRecord"],
+ ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],["livesplit.delta.dll","delta"],["livesplit.possibletimesave.dll","possibleTimeSave"],["livesplit.runprediction.dll","runPrediction"],["livesplit.text.dll","text"],["livesplit.totalplaytime.dll","totalPlaytime"],["livesplit.worldrecord.dll","worldRecord"],["livesplit.graph.dll","graph"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);
 // Browser-only importer, matching the native importer. The original XML,

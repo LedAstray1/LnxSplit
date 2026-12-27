@@ -1,5 +1,7 @@
 import {titleSchema,titleSettings,titleFont,titleComponent,titleHeight,previewGameIcon} from "./title-model.js";
 import {textSchema,textSettings,textFont,textHeight,textComponent} from "./text-model.js";
+import {graphSchema,graphSettings,graphHeight,graphState,graphRequest} from "./graph-model.js";
+import {renderGraph} from "./graph-renderer.js";
 import {worldRecordSchema,worldRecordSettings,worldRecordHeight,worldRecordText,worldRecordAuthorText,fitWorldRecordLabel} from "./world-record-model.js";
 import {worldRecordQuery,createWorldRecordCache,browserSpeedrunGet} from "./world-record-api.js";
 import {totalPlaytimeSchema,totalPlaytimeSettings,totalPlaytimeHeight,totalPlaytime,previewHistoryPlaytime} from "./total-playtime-model.js";
@@ -95,6 +97,9 @@ function applyVisibility(){
        const span=el.querySelector(".lc-text-"+side),font=textFont(c,side,settings,systemFontFamily);
        Object.assign(span.style,{color:c[side+"OverrideColor"]?c[side+"Color"]:"",fontFamily:font.family,fontWeight:font.weight,fontStyle:font.style,fontSize:font.size+"px"});
      }
+   }
+   if(m.kind==="graph"){
+     m.settings=graphSettings(m.spec.settings);m.el.style.height=graphHeight(m.settings)+"px";
    }
    if(m.kind==="worldRecord"){
      const c=m.settings=worldRecordSettings(m.spec.settings,settings),el=m.el;
@@ -243,7 +248,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="text"||c.kind==="title"||isTimer(c.kind));
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="graph"||c.kind==="text"||c.kind==="title"||isTimer(c.kind));
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -548,6 +553,7 @@ function render(v){
      left.hidden=!result.showLeft;right.hidden=!result.showRight;
      el.classList.toggle("split-text",result.split);
    }
+   else if(kind==="graph"){renderGraph(q("canvas"),graphState(v,m.settings),m.settings);}
    else if(kind==="worldRecord"){
      const record=worldRecords.lookup(worldRecordQuery(v,m.settings)),value=q(".lc-value"),author=q(".lc-world-record-author"),text=worldRecordText(record,m.settings),names=worldRecordAuthorText(record).slice(3);
      if(value.textContent!==text||author.textContent!==names){
@@ -566,7 +572,7 @@ function render(v){
 async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
 async function perform(fn,params={}){if(busy)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
 const action=name=>perform("action",{name});
-async function refresh(){if(busy||polling)return;polling=true;const ticket=revision;try{const v=await call("state");if(!busy&&revision===ticket)render(v);}catch(e){if(!view)notify(e);}finally{polling=false;}}
+async function refresh(){if(busy||polling)return;polling=true;const ticket=revision;try{const v=await call("state",native?{graphs:mounted.filter(m=>m.kind==="graph").map(m=>graphRequest(m.settings))}:{});if(!busy&&revision===ticket)render(v);}catch(e){if(!view)notify(e);}finally{polling=false;}}
 // The GTK menu lives in Rust. The following tree is for browser preview only.
 function hideMenu(){$("menu").hidden=true;$("submenu").hidden=true;}
 function item(text,fn,hint="",disabled=false,checked){return {text,fn,hint,disabled,checked};}
@@ -679,9 +685,9 @@ function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="title"?titleSchema(settings):kind==="text"?textSchema(settings):kind==="worldRecord"?worldRecordSchema(settings):kind==="totalPlaytime"?totalPlaytimeSchema(settings):kind==="sum"?sumOfBestSchema(settings):kind==="runPrediction"?runPredictionSchema(view?.comparisons,settings):kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="title"?titleSchema(settings):kind==="text"?textSchema(settings):kind==="graph"?graphSchema(view?.comparisons):kind==="worldRecord"?worldRecordSchema(settings):kind==="totalPlaytime"?totalPlaytimeSchema(settings):kind==="sum"?sumOfBestSchema(settings):kind==="runPrediction"?runPredictionSchema(view?.comparisons,settings):kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="text"||c.kind==="title").map(([c,i])=>[i,c.kind==="title"?titleSettings(c.settings,settings):c.kind==="text"?textSettings(c.settings,settings):c.kind==="worldRecord"?worldRecordSettings(c.settings,settings):c.kind==="totalPlaytime"?totalPlaytimeSettings(c.settings,settings):c.kind==="sum"?sumOfBestSettings(c.settings,settings):c.kind==="runPrediction"?runPredictionSettings(c.settings,settings):c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="graph"||c.kind==="text"||c.kind==="title").map(([c,i])=>[i,c.kind==="title"?titleSettings(c.settings,settings):c.kind==="text"?textSettings(c.settings,settings):c.kind==="graph"?graphSettings(c.settings):c.kind==="worldRecord"?worldRecordSettings(c.settings,settings):c.kind==="totalPlaytime"?totalPlaytimeSettings(c.settings,settings):c.kind==="sum"?sumOfBestSettings(c.settings,settings):c.kind==="runPrediction"?runPredictionSettings(c.settings,settings):c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const update=()=>{const components=nestedComponents();live(components,globalDraft);for(const tab of tabs.children){const i=Number(tab.dataset.index);if(i>=0)tab.textContent=componentLabel(components[i],view?.comparison);}};
@@ -749,7 +755,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();
