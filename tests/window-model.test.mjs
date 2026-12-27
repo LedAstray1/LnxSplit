@@ -80,3 +80,50 @@ test("one pixel of native layout rounding must not hide an entire split above th
   assert.deepEqual(idle,running);assert.equal(running.rows.length,7);assert.equal(running.pinned,19);
  }
 });
+
+import {layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS} from "../ui/window-model.js";
+test("Set Size persists the width and scales the component stack instead of removing rows",()=>{
+ const c=normalizeSplits({total:8,height:32});
+ const natural=runLayoutHeight([{kind:"splits",settings:c},{kind:"timer",height:72}]);
+ const geometry=layoutGeometry({layoutWidth:322,layoutScale:727/natural});
+ assert.equal(geometry.layoutWidth,322);assert.equal(scaledLayoutHeight(natural,geometry.layoutScale),727);
+ assert.equal(normalizeLayout({...geometry}).layoutScale,geometry.layoutScale);
+ assert.equal(normalizeLayout({...geometry}).layoutWidth,322);
+ const smaller=runLayoutHeight([{kind:"splits",settings:{...c,total:6}},{kind:"timer",height:72}]);
+ assert.equal(scaledLayoutHeight(smaller,geometry.layoutScale),Math.round(smaller*geometry.layoutScale));
+ assert.equal(splitCapacity(c,splitAreaHeight(c)),8);
+ assert.equal(scaledLayoutHeight(natural,geometry.layoutScale,600),600);
+ assert.deepEqual(layoutGeometry(),{layoutWidth:null,layoutScale:1});
+});
+test("Keep Aspect Ratio works in both directions and respects the display bounds",()=>{
+ const r=400/800,limits={...SIZE_LIMITS,maxWidth:1000,maxHeight:1200};
+ assert.deepEqual(sizeWithAspect(500,800,r,"width",limits),{width:500,height:1000});
+ assert.deepEqual(sizeWithAspect(400,1000,r,"height",limits),{width:500,height:1000});
+ assert.deepEqual(sizeWithAspect(900,800,r,"width",limits),{width:600,height:1200});
+ assert.deepEqual(sizeWithAspect(400,200,r,"height",limits),{width:220,height:440});
+});
+
+import {scaledPx,scaledPixels} from "../ui/window-model.js";
+test("layout scaling uses final font and row pixel sizes and preserves slot capacity",()=>{
+ const c=normalizeSplits({total:8,height:32,columnLabels:true});
+ for(const scale of [.5,1,1.25,2,3]){
+   const height=scaledLayoutHeight(splitAreaHeight(c),scale);
+   assert.equal(splitCapacity(c,height,scale),8);
+   assert.equal(splitCapacity(c,height-32*scale,scale),7);
+   assert.equal(scaledPixels(c.height,scale),32*scale);
+   assert.equal(scaledPx(12*4/3,scale),16*scale+"px");
+ }
+});
+
+import {readFileSync} from "node:fs";
+test("main timer scales its glyph sizes without a root compositor transform",()=>{
+ const js=readFileSync(new URL("../ui/app.js",import.meta.url),"utf8");
+ const size=js.slice(js.indexOf("function applySizeStyle"),js.indexOf("function syncRunHeight"));
+ assert.doesNotMatch(size,/\.style\.transform\s*=/);
+ assert.match(size,/const font=layoutFont\(settings,role,systemFontFamily\)/);
+ assert.match(size,/scaledPx\(font.size,scale\)/);
+ assert.match(size,/setProperty\("--"\+role\+"-font-family",font.family\)/);
+ assert.match(js,/px\(size\*timerFontScale\(settings\)\)/);
+ const css=readFileSync(new URL("../ui/style.css",import.meta.url),"utf8");
+ assert.match(css,/\.lc-title-icon\{[^}]*width:calc\(36 \* var\(--layout-px,1px\)\)/);
+});

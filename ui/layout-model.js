@@ -1,3 +1,5 @@
+import {DEFAULT_LAYOUT_DOCUMENT} from "./default-layout.js";
+import {layoutGeometry} from "./window-model.js";
 import {graphSettings,legacyGraphSettings} from "./graph-model.js";
 import {worldRecordSettings,legacyWorldRecordSettings} from "./world-record-model.js";
 import {totalPlaytimeSettings,legacyTotalPlaytimeSettings} from "./total-playtime-model.js";
@@ -22,7 +24,7 @@ export const COMPONENTS = Object.freeze([
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
-const defaultOrder=["title","subsplits","timer"];
+const previousDefaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
  ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
  ["Information",["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime","worldRecord"]],["Media",["graph"]],["Control",[]],["Other",["separator","blank"]]
@@ -34,8 +36,10 @@ export const DEFAULTS=Object.freeze({
 export function componentLabel(c,currentComparison="Personal Best"){return c.kind==="runPrediction"?predictionLabel(c.settings?.comparison,currentComparison):known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
 export function componentMenuLabel(kind){return known.get(kind)??kind;}
 export function supported(c){return known.has(c.kind);}
-export function defaultComponents(){return defaultOrder.map(kind=>({kind}));}
+export function defaultComponents(){return JSON.parse(JSON.stringify(DEFAULT_LAYOUT_DOCUMENT.components));}
 export function normalizeLayout(s={}){
+  // Empty preferences use the new standard; explicit old files retain their settings.
+  if(s&&typeof s==="object"&&Object.keys(s).length===0)s=DEFAULT_LAYOUT_DOCUMENT;
   s=upgradePalette(s);
   const out={...DEFAULTS,version:2,direction:"vertical",styleVersion:2};
   for(const k of Object.keys(DEFAULTS)){
@@ -44,7 +48,7 @@ export function normalizeLayout(s={}){
     else if(typeof DEFAULTS[k]==="string"&&typeof v==="string"&&/^#[0-9a-f]{6}$/i.test(v))out[k]=v;
     else if(typeof DEFAULTS[k]==="number"&&Number.isFinite(v))out[k]=Math.min(k==="timerSize"?120:60,Math.max(k==="timerSize"?24:20,v));
   }
-  Object.assign(out,globalLayoutSettings({...legacyGlobalSettings(s?.legacy?.settingsXml),...s}));
+  Object.assign(out,globalLayoutSettings({...legacyGlobalSettings(s?.legacy?.settingsXml),...s}),layoutGeometry(s));
   if(Array.isArray(s?.components)){
     const entries=s.components.slice(0,128).filter(c=>c&&typeof c==="object"&&!Array.isArray(c)&&typeof c.kind==="string"&&c.kind.length>0);
     out.components=entries.length?entries.map(c=>({...c})): [{kind:"timer"}];
@@ -52,7 +56,7 @@ export function normalizeLayout(s={}){
     // Migrate the existing checkbox-based layouts without re-enabling hidden components.
     out.components=legacyOrder.some(k=>typeof s?.[k]==="boolean")
       ?legacyOrder.filter(k=>s?.[k]!==false).map(kind=>({kind}))
-      :defaultComponents();
+      :previousDefaultOrder.map(kind=>({kind}));
     if(!out.components.length)out.components=[{kind:"timer"}];
   }
   out.components=out.components.map(c=>{
@@ -92,6 +96,12 @@ export function normalizeLayout(s={}){
   });
   if(s?.legacy&&typeof s.legacy==="object"&&!Array.isArray(s.legacy))out.legacy=s.legacy;
   return out;
+}
+// Native layout files use a versioned JSON document with their own extension.
+export const LAYOUT_EXTENSION="lnxl";
+export function serializeLayout(layout){
+  const {alwaysOnTop,...data}=normalizeLayout(layout);
+  return JSON.stringify({format:LAYOUT_EXTENSION,...data},null,2);
 }
 export function visibleComponents(layout,hasRun){
   if(!hasRun)return [{kind:"timer"}];

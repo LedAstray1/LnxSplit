@@ -16,7 +16,7 @@ test("idle metrics and detailed timer comparison values are empty before start a
   assert.equal(segmentComparisonText(30,v.phase,"2"),"");
  };
  idle();e.action("split");
- assert.equal(segmentComparisonText(30,e.state().phase,"2"),"0:30.00");
+ assert.equal(segmentComparisonText(30,e.state().phase,"2"),"30.00");
  assert.equal(possibleTimeSave(e.state(),possibleTimeSaveSettings()).text,"10.00");
  e.action("discard");idle();
 });

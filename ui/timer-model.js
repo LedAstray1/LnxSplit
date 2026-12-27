@@ -72,7 +72,7 @@ export function timerParts(t,format="compact",digits="2"){
  else main=format==="seconds"?pad(s):String(s);
  return [(t<0?"−":"")+main,d?"."+String(total%factor).padStart(d,"0"):""];
 }
-export function segmentComparisonText(time,phase,accuracy){return phase==="NotRunning"?"":timerParts(time,"minutes",accuracy).join("");}
+export function segmentComparisonText(time,phase,accuracy){return phase==="NotRunning"?"":timerParts(time,"compact",accuracy).join("");}
 export function segmentComparison(details,choice,current){const name=choice==="current"?current:choice;return {name,time:details?.comparisons?.[name]??null};}
 // Only display labels are shortened. Comparison IDs remain full names.
 const standardShortNames=new Map([["Personal Best","PB"],["Best Segments","Best"],["World Record","WR"]]);

@@ -1,6 +1,8 @@
-# LiveSplit-Linux
+# LnxSplit
 
 Независимый прототип десктопного таймера для Linux. Не является официальной сборкой LiveSplit. Версия 0.1.0 — исходники, а не готовый бинарник.
+
+Название приложения, исполняемого файла (`lnxsplit`) и пакетов — LnxSplit. Старый технический идентификатор `io.github.livesplitlinux.timer` намеренно сохранён, чтобы продолжали работать накопленные настройки, layouts, последние сплиты и загруженные автосплиттеры. Разрешение на чтение памяти привязано к конкретному бинарнику, поэтому для нового исполняемого файла его может понадобиться включить повторно. Исходник иконки — `src-tauri/icons/icon.svg`.
 
 ## Запуск на Linux
 
@@ -13,8 +15,32 @@ npm install
 npm run dev
 ```
 
+`npm run dev` запускает Tauri без временного HTTP-сервера (`tauri dev --no-dev-server`): интерфейс встраивается в исполняемый файл. Это позволяет безопасно перезапустить приложение после изменения разрешения на чтение памяти, не теряя сервер на 127.0.0.1. Если запускаете напрямую через Cargo Tauri CLI, используйте `cargo tauri dev --no-dev-server`. При переходе со старого HTTP-режима локально сохранённый Layout может не перенестись из-за смены origin WebView; сохраните его в `.lnxl` и откройте после обновления. В случае нестандартного запуска с dev-сервером Restart now заменяется на Close LnxSplit с инструкцией по повторному запуску.
+
 Для других дистрибутивов: https://v2.tauri.app/start/prerequisites/
-Для сборки пакетов: `npm run build`. Пакеты сохраняются в `src-tauri/target/release/bundle/` при успешной сборке.
+## Сборка Linux-релиза (AppImage, DEB, RPM)
+
+В корне проекта, после установки зависимостей и Rust:
+
+```sh
+npm install
+npm run build:linux
+```
+
+Отдельные форматы: `npm run build:appimage`, `npm run build:deb`, `npm run build:rpm`.
+Результаты Tauri помещает в `src-tauri/target/release/bundle/appimage/`, `deb/` и `rpm/` соответственно (при заданном Cargo target-dir путь может отличаться). Для Ubuntu/Debian на машине сборки дополнительно установите `patchelf rpm libfuse2` (Ubuntu 24.04+ — `libfuse2t64` вместо `libfuse2`, если применимо). На других дистрибутивах смотрите системные зависимости Tauri по ссылке выше.
+
+Для максимально совместимой версии x86_64 используйте Ubuntu 22.04 как базовую машину сборки. Более новая система может повысить минимальную версию glibc. AppImage переносим между многими дистрибутивами, но не гарантированно работает на абсолютно всех Linux/архитектурах; ARM64 требует отдельной сборки.
+
+Также добавлен GitHub Actions workflow **Build Linux packages**, который запускается **только вручную** (Actions → Build Linux packages → Run workflow). Он собирает все три формата на Ubuntu 22.04, проверяет наличие файлов и публикует их в артефактах запуска, без автоматических релизов или сборки при push. GitHub Runner должен иметь доступ к npm, crates.io и GitHub для зависимостей. После успешной сборки можно вручную приложить готовые файлы к GitHub Release.
+
+### Установка и запуск
+
+- AppImage: в файловом менеджере откройте Properties → Permissions и разрешите исполнение файла (или `chmod +x /путь/к/LnxSplit.AppImage`). Затем запускайте двойным кликом. Если системе не хватает FUSE, установите совместимую библиотеку FUSE 2 по инструкции вашего дистрибутива. Не запускайте AppImage от root.
+- Debian/Ubuntu: `sudo apt install ./имя-пакета.deb` (APT использует формат DEB; расширения .apt для установщика нет).
+- Fedora/RHEL-подобные системы: `sudo dnf install ./имя-пакета.rpm`. После установки запускайте LnxSplit из меню приложений.
+
+Для автосплиттеров, читающих память других процессов, предпочтительны DEB/RPM или обычная сборка из исходников: в AppImage исполняемый файл находится внутри временного образа, поэтому выдача постоянной file capability недоступна. Таймер и автосплиттеры, которым не требуется это разрешение, могут работать в AppImage. В установленных пакетах разрешение выдаётся только по явному запросу через Settings; пакет не активирует его автоматически. Для настройки требуются системные утилиты libcap и PolicyKit (например, `libcap2-bin` на Debian/Ubuntu, `libcap` на Fedora; при необходимости установите `pkexec`/PolicyKit и графический агент авторизации).
 
 ## Управление
 
@@ -46,11 +72,11 @@ Open Splits / Save Splits используют нативные диалоги �
 
 Edit Splits открывает отдельный редактор GTK3, использующий Run Editor livesplit-core. Можно создать маршрут с пустого таймера, редактировать названия и времена, добавлять, удалять и перемещать сегменты, назначать иконки и управлять сравнениями. Изменения применяются только по OK; Cancel оставляет исходный ран неизменным. Для записи на диск используйте Save Splits. После создания маршрута компактный таймер автоматически разворачивается в настроенный Layout. Close Splits закрывает текущий маршрут и возвращает компактный таймер, сохраняя настройки Layout; при несохранённых изменениях предлагается сохранить их, а активную попытку нужно сначала сбросить.
 
-**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Run Prediction, Sum of Best, Text, Total Playtime, World Record, Graph, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
+**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Run Prediction, Sum of Best, Text, Total Playtime, World Record, Graph, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size открывает нативный диалог ширины и высоты в пикселях с опцией Keep Aspect Ratio. Высота пропорционально масштабирует реальные размеры шрифтов и элементов Layout без растягивания отрисованного изображения, не меняя настройки высот отдельных компонентов и число отображаемых сплитов. Дальнейшие изменения компонентов автоматически меняют высоту окна. Размер сохраняется вместе с Layout; Cancel во вложенном или внешнем редакторе откатывает соответствующий черновик. Пустой компактный таймер не масштабируется. Horizontal пока недоступен.
 
 Кнопка Layout открывает нативное окно Layout Settings с вкладкой Layout и отдельной вкладкой каждого компонента в порядке списка. Двойной щелчок по компоненту сразу открывает его вкладку. Не реализованные настройки пока представлены пустыми страницами. Слайдеры, флажки и списки обновляют предпросмотр сразу, а цвет и шрифт — после подтверждения системного диалога выбора. Настройки каждого экземпляра независимы, сохраняются в JSON; доступны фон, метод времени, формат, высота, цвет, градиенты, размеры десятичных цифр, а у Detailed Timer — второй таймер сегмента, сравнения, шрифты, иконка и название сплита. Данные времени сегментов, сравнений и семантического цвета основного таймера вычисляются через livesplit-core. Цвет Ahead/Behind меняется во время текущего сегмента в зависимости от основного сравнения, а не только при завершении сплита. В Detailed Timer используются короткие названия сравнений (PB, Best и др.) и компактно расположенные значения. Поддерживаемые скалярные параметры импортируются из исходного XML, оставшиеся сохраняются в оригинале. Глобальная вкладка Layout и другие компоненты будут реализованы позже.
 
-**Open Layout** принимает собственный JSON (включая старый формат) и файлы LiveSplit `.lsl`. Импортируются состав и порядок поддерживаемых компонентов, исходные XML-настройки сохраняются для дальнейшей реализации; неизвестные компоненты сохраняются в редакторе, но не отображаются таймером. Горизонтальные лейауты пока отображаются вертикально. **Save Layout** сохраняет в собственный JSON; экспорт `.lsl` ещё не реализован.
+**Open Layout** принимает собственные файлы LnxSplit `.lnxl` (версионированный JSON), прежние `.json` и файлы LiveSplit `.lsl`. Импортируются состав и порядок поддерживаемых компонентов, исходные XML-настройки сохраняются для дальнейшей реализации; неизвестные компоненты сохраняются в редакторе, но не отображаются таймером. Горизонтальные лейауты пока отображаются вертикально. **Save Layout** сохраняет в формат `.lnxl`; экспорт `.lsl` ещё не реализован.
 
 ## Браузерный предпросмотр
 
@@ -179,7 +205,7 @@ changes; cancelling the outer editor restores the original window size.
 Legacy Subsplits DLL entries are imported as a distinct component, retaining
 their original XML for settings that are not yet recognized.
 
-The default layout contains Title (without attempt count), Subsplits (8 displayed rows), and Timer. Previous Segment and Sum of Best can be added manually. To reset an existing layout, use Open Layout and select `examples/default-layout.json`. Splits defaults to 10. Both list components use a transparent background by default. Scroll the list
+The default layout contains Title (without attempt count), Subsplits (8 displayed rows), Timer, and Previous Segment, with system fonts enabled and a width of 322 px. Restore default layout using the undo button at the bottom of the Edit Layout toolbar; confirm Yes, then OK to save, or Cancel to restore the previous layout. The same layout is available as `default-layout.lnxl`. Splits defaults to 10. Both list components use a transparent background by default. Scroll the list
 with the wheel or touchpad to inspect earlier or later entries. The final
 split stays pinned and the next split returns to the current-run viewport.
 Numeric columns share content-sized widths, leaving space for names.

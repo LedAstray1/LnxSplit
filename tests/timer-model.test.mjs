@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {timerParts,timerSettings,timerSchema,fieldEnabled,fieldVisible,selectedMethod,segmentComparison,comparisonDisplayLabel,timerClockColor,legacySettingsFromValues} from "../ui/timer-model.js";
+import {timerParts,timerSettings,timerSchema,fieldEnabled,fieldVisible,selectedMethod,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,legacySettingsFromValues} from "../ui/timer-model.js";
 import {normalizeLayout,visibleComponents,COMPONENT_GROUPS} from "../ui/layout-model.js";
 import {PreviewEngine} from "../ui/preview-engine.js";
 test("all requested timer precision and padding patterns",()=>{
@@ -112,4 +112,16 @@ test("main and segment timer format and fraction selectors share one row",()=>{
  const cfg=timerSettings("detailed",{format:"hours2",digits:"3",segmentFormat:"seconds",segmentDigits:"0"});
  assert.deepEqual(timerParts(12.345,cfg.format,cfg.digits),["00:00:12",".345"]);
  assert.deepEqual(timerParts(4.32,cfg.segmentFormat,cfg.segmentDigits),["04",""]);
+});
+
+
+test("Detailed Timer segment comparisons omit zero minutes but keep full minutes and selected accuracy",()=>{
+ assert.equal(segmentComparisonText(5.123,"Running","3"),"5.123");
+ assert.equal(segmentComparisonText(35.12,"Running","2"),"35.12");
+ assert.equal(segmentComparisonText(59.99,"Running","0"),"59");
+ assert.equal(segmentComparisonText(60,"Running","2"),"1:00.00");
+ assert.equal(segmentComparisonText(3600,"Running","0"),"1:00:00");
+ assert.equal(segmentComparisonText(null,"Running","2"),"—");
+ assert.equal(segmentComparisonText(35.12,"NotRunning","2"),"");
+ assert.equal(timerParts(35,"minutes","0").join(""),"0:35");
 });

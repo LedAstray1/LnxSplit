@@ -77,6 +77,15 @@ function styleFromFont(f){
  const base=({300:"light",400:"regular",500:"medium",600:"semibold",700:"bold",900:"heavy"})[f.weight]||"regular";
  return f.style==="italic"?base==="regular"?"italic":base+"Italic":base;
 }
+// GTK returns a Pango family, not a CSS font description. Quote actual
+// families (including names containing spaces or style-like words), preserve
+// generic aliases and remove Pango's trailing comma/list separator.
+export function systemFontCss(family){
+ const generic={sans:"sans-serif",serif:"serif",monospace:"monospace","sans-serif":"sans-serif","system-ui":"system-ui"};
+ const names=String(family??"").split(",").map(s=>s.trim()).filter(Boolean);
+ const css=names.map(name=>generic[name.toLowerCase()]??JSON.stringify(name));
+ return [...css,"system-ui","sans-serif"].filter((name,index,all)=>all.indexOf(name)===index).join(", ");
+}
 export function layoutFont(layout,role,systemFamily="system-ui"){
  const custom=fontProperties(layout?.[role+"Font"]||GLOBAL_DEFAULTS[role+"Font"]);
  if(!layout?.useSystemFonts){const pt=layout?.[role+"FontSize"];return {...custom,size:Math.min(role==="timer"?96:40,Math.max(8,Number.isFinite(pt)?pt*4/3:custom.size))};}
@@ -87,12 +96,12 @@ export function layoutFont(layout,role,systemFamily="system-ui"){
  return {family:systemFamily,weight,style:italic?"italic":"normal",size:Math.min(role==="timer"?96:40,Math.max(8,pt*4/3))};
 }
 export const timerFontScale=layout=>layoutFont(layout,"timer").size/48;
-export function glyphEffects(layout){
+export function glyphEffects(layout,scale=1){
  const hex=layout.textOutlines||GLOBAL_DEFAULTS.textOutlines;
  const alpha=hex.length===9?parseInt(hex.slice(7),16)/255:1;
  const filters=[];
  if(alpha>0)filters.push("url(#layout-text-outline)");
- if(layout.dropShadows)filters.push("drop-shadow(2px 3px 1px var(--shadows))");
+ if(layout.dropShadows)filters.push(`drop-shadow(${2*scale}px ${3*scale}px ${scale}px var(--shadows))`);
  return {color:hex.slice(0,7),alpha,filter:filters.join(" ")||"none"};
 }
 // The exact colors of the earlier shipped palette are upgraded, not the

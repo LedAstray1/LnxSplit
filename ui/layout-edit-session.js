@@ -1,5 +1,11 @@
 import {normalizeLayout,componentLabel} from "./layout-model.js";
 
+// A restore replaces all layout fields, including imported legacy metadata.
+export function defaultLayoutDraft(){
+ const {components,...global}=normalizeLayout();
+ return {components,global:{...global,legacy:null}};
+}
+
 // One transaction for each outer Layout Editor. Preview changes are displayed
 // but never written to storage. A final OK is the only commit.
 export function createLayoutEditSession(original, display, session=0) {

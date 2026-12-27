@@ -2,7 +2,7 @@ import test from "node:test";
 import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {comparisonTimeHeight} from "../ui/comparison-time-model.js";
-import {globalLayoutSettings,globalLayoutSchema,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,GLOBAL_DEFAULTS,deltaColor,shouldIgnoreMouse} from "../ui/global-layout-model.js";
+import {globalLayoutSettings,globalLayoutSchema,layoutOpacity,fontProperties,systemFontCss,layoutFont,timerFontScale,glyphEffects,GLOBAL_DEFAULTS,deltaColor,shouldIgnoreMouse} from "../ui/global-layout-model.js";
 import {normalizeLayout} from "../ui/layout-model.js";
 import {createLayoutEditSession} from "../ui/layout-edit-session.js";
 import {fieldVisible,fieldEnabled,timerClockColor} from "../ui/timer-model.js";
@@ -112,7 +112,7 @@ test("native Wayland uses transparency, X11 and XWayland use an opaque surface",
 
 test("screenshot semantic palette upgrades old untouched values, not custom or imported values",()=>{
  const expected={bestSegment:"#d8af1f",ahead:"#00cc36",aheadLosing:"#52cc73",behindGaining:"#cc5c52",behind:"#cc1200",notRunning:"#acacac",personalBest:"#16a6ff",paused:"#7a7a7a"};
- for(const [key,value] of Object.entries(expected))assert.equal(normalizeLayout()[key],value);
+ for(const [key,value] of Object.entries(expected))assert.equal(normalizeLayout()[key],value+"ff");
  const l=normalizeLayout({styleVersion:1,ahead:"#76D39AFF",behind:"#112233",bestSegment:"#d6b53b"});
  assert.equal(l.ahead,expected.ahead);assert.equal(l.bestSegment,expected.bestSegment);assert.equal(l.behind,"#112233");
  assert.equal(normalizeLayout({styleVersion:2,ahead:"#76d39a"}).ahead,"#76d39a");
@@ -161,4 +161,17 @@ test("custom font sizes migrate from descriptions and are independently adjustab
  assert.equal(layoutFont({...resized,useSystemFonts:true},"timer").size,48);
  assert.equal(layoutFont({...resized,useSystemFonts:false,timerFont:"Other Regular 10"},"timer").size,64);
  assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(resized))),resized);
+});
+
+
+test("Pango family names produce valid CSS and keep independent selected styles",()=>{
+ assert.equal(systemFontCss("Noto Sans,"),'"Noto Sans", system-ui, sans-serif');
+ assert.equal(systemFontCss("Sans"),"sans-serif, system-ui");
+ assert.equal(systemFontCss("IBM Plex Sans, DejaVu Sans"),'"IBM Plex Sans", "DejaVu Sans", system-ui, sans-serif');
+ assert.equal(systemFontCss(""),"system-ui, sans-serif");
+ const fresh=normalizeLayout();
+ const css=systemFontCss("Noto Sans");
+ for(const role of ["timer","times","text"])assert.equal(layoutFont(fresh,role,css).family,css);
+ assert.equal(layoutFont(fresh,"timer",css).weight,700);
+ assert.equal(layoutFont(fresh,"text",css).weight,400);
 });

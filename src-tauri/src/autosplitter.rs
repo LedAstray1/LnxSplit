@@ -75,7 +75,7 @@ pub fn install(game:&str,entry:&AutoSplitter)->Result<Config,String>{
         .or_else(||entry.urls.iter().find(|u|https(u))).ok_or("No HTTPS download is available for this auto splitter.")?.clone();
     let ext=if entry.script_type.eq_ignore_ascii_case("AutoSplittingRuntime"){"wasm".into()}else{extension(&source)};
     let agent=ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(30))
-        .timeout(Duration::from_secs(90)).user_agent("LiveSplit-Linux/0.1.0").build();
+        .timeout(Duration::from_secs(90)).user_agent("LnxSplit/0.1.0").build();
     let response=agent.get(&source).call().map_err(|e|format!("Download failed: {e}"))?;
     // Refuse non-HTTPS redirects too.
     if !https(response.get_url()){return Err("The download redirected to an insecure URL.".into());}

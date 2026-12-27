@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "LiveSplit-Linux",
+  "productName": "LnxSplit",
   "version": "0.1.0",
   "identifier": "io.github.livesplitlinux.timer",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "create": false, "title": "LiveSplit-Linux", "width": 256, "height": 56, "minWidth": 120, "minHeight": 44, "decorations": false, "resizable": true, "transparent": true, "backgroundColor": "#00000000" }],
+    "windows": [{ "label": "main", "create": false, "title": "LnxSplit", "width": 256, "height": 56, "minWidth": 120, "minHeight": 44, "decorations": false, "resizable": true, "transparent": true, "backgroundColor": "#00000000" }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:" }
   },
-  "bundle": { "active": true, "targets": ["deb", "rpm", "appimage"], "icon": ["icons/icon.png"] }
+  "bundle": { "active": true, "targets": ["deb", "rpm", "appimage"], "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"] }
 }

@@ -456,7 +456,7 @@ fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec
 }
 #[tauri::command]
 async fn open_layout() -> Result<Option<String>, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layouts", &["lsl", "json"]).pick_file().await else { return Ok(None); };
+    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layouts", &["lnxl", "lsl", "json"]).pick_file().await else { return Ok(None); };
     if std::fs::metadata(file.path()).map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024 {
         return Err("Layout file exceeds 8 MiB.".into());
     }
@@ -467,8 +467,16 @@ async fn open_layout() -> Result<Option<String>, String> {
 }
 #[tauri::command]
 async fn save_layout(json: String) -> Result<bool, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layout", &["json"]).set_file_name("layout.json").save_file().await else { return Ok(false); };
-    std::fs::write(file.path(), json).map_err(|e| e.to_string())?;
+    let Some(file) = rfd::AsyncFileDialog::new().add_filter("LnxSplit layout", &["lnxl"]).set_file_name("layout.lnxl").save_file().await else { return Ok(false); };
+    let mut path = file.path().to_path_buf();
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("lnxl")) {
+        let mut name = path.into_os_string();
+        name.push(".lnxl");
+        path = std::path::PathBuf::from(name);
+        // The chooser has not confirmed overwriting this adjusted filename.
+        if path.exists() { return Err("Select the existing .lnxl file explicitly to overwrite it.".into()); }
+    }
+    std::fs::write(path, json).map_err(|e| e.to_string())?;
     Ok(true)
 }
 fn timer_from_file(path:&std::path::Path)->Result<Timer,String>{
@@ -536,14 +544,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Parser fixture is test-only, not shipped as a sample run.
+    const TEST_LSS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Run version="1.7.0">
+  <GameIcon />
+  <GameName>Example Speedrun</GameName>
+  <CategoryName>Any%</CategoryName>
+  <LayoutPath />
+  <Metadata><Run id="" /><Platform usesEmulator="False" /><Region /><Variables /></Metadata>
+  <Offset>00:00:00</Offset>
+  <AttemptCount>0</AttemptCount>
+  <AttemptHistory />
+  <Segments>
+    <Segment><Name>Start</Name><Icon /><SplitTimes><SplitTime name="Personal Best"><RealTime>00:00:12.0000000</RealTime></SplitTime></SplitTimes><BestSegmentTime><RealTime>00:00:11.0000000</RealTime></BestSegmentTime><SegmentHistory /></Segment>
+    <Segment><Name>Middle</Name><Icon /><SplitTimes><SplitTime name="Personal Best"><RealTime>00:00:25.0000000</RealTime></SplitTime></SplitTimes><BestSegmentTime><RealTime>00:00:12.0000000</RealTime></BestSegmentTime><SegmentHistory /></Segment>
+    <Segment><Name>Finish</Name><Icon /><SplitTimes><SplitTime name="Personal Best"><RealTime>00:00:40.0000000</RealTime></SplitTime></SplitTimes><BestSegmentTime><RealTime>00:00:14.0000000</RealTime></BestSegmentTime><SegmentHistory /></Segment>
+  </Segments>
+  <AutoSplitterSettings />
+</Run>"#;
     #[test]
     fn restores_saved_split_file_without_starting_attempt(){
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/demo.lss");
+        let dir=std::env::temp_dir().join(format!("lnxsplit-restore-test-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("run.lss");
+        std::fs::write(&path,TEST_LSS).unwrap();
         let timer=timer_from_file(&path).unwrap();
         assert_eq!(timer.current_phase(),TimerPhase::NotRunning);
         assert!(!timer.run().segments().is_empty());
         assert!(!timer.run().has_been_modified());
         assert!(timer_from_file(&path.with_extension("missing")).is_err());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn graph_frames_use_core_state_for_each_requested_comparison(){
@@ -641,7 +672,7 @@ mod tests {
     }
     #[test]
     fn lss_roundtrip() {
-        let run = livesplit_core::run::parser::livesplit::parse(include_str!("../../examples/demo.lss")).unwrap();
+        let run = livesplit_core::run::parser::livesplit::parse(TEST_LSS).unwrap();
         assert_eq!(run.segments().len(), 3);
         let mut xml = String::new();
         livesplit_core::run::saver::livesplit::save_run(&run, &mut xml).unwrap();

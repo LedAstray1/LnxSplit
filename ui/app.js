@@ -7,7 +7,7 @@ import {worldRecordSchema,worldRecordSettings,worldRecordHeight,worldRecordText,
 import {worldRecordQuery,createWorldRecordCache,browserSpeedrunGet} from "./world-record-api.js";
 import {totalPlaytimeSchema,totalPlaytimeSettings,totalPlaytimeHeight,totalPlaytime,previewHistoryPlaytime} from "./total-playtime-model.js";
 import {sumOfBestSchema,sumOfBestSettings,sumOfBestHeight,sumOfBest,fitSumOfBestLabel} from "./sum-of-best-model.js";
-import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,systemFontCss,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
 import {runPredictionSchema,runPredictionSettings,runPredictionHeight,runPrediction} from "./run-prediction-model.js";
 import {previousSegmentSchema,previousSegmentSettings,previousSegmentHeight,previousSegment} from "./previous-segment-model.js";
 import {possibleTimeSaveSchema,possibleTimeSaveSettings,possibleTimeSaveHeight,possibleTimeSave} from "./possible-time-save-model.js";
@@ -17,10 +17,10 @@ import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,compari
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon,detailedTimerAnnotations} from "./subsplits-model.js";
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,parseTime} from "./preview-engine.js";
-import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
-import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout} from "./layout-model.js";
+import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight,layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS,scaledPx,scaledPixels} from "./window-model.js";
+import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout,serializeLayout,LAYOUT_EXTENSION} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
-import {createLayoutEditSession,layoutSettingsTabs} from "./layout-edit-session.js";
+import {createLayoutEditSession,layoutSettingsTabs,defaultLayoutDraft} from "./layout-edit-session.js";
 const $=id=>document.getElementById(id);
 const native=!!window.__TAURI__;
 const opaqueWindow=native&&window.__LNXSPLIT_OPAQUE_WINDOW__===true;
@@ -39,10 +39,14 @@ function refitWorldRecord(m){
  const label=m.el.querySelector(".lc-world-record-label"),author=m.el.querySelector(".lc-world-record-author");
  fitWorldRecordLabel(label,m.settings?.twoRows||author.hidden?null:author,m.el,m.settings?.centered!==false);
 }
+const displayScale=()=>view?.hasRun?settings.layoutScale:1;
+const pixels=value=>scaledPixels(value,displayScale());
+const px=value=>scaledPx(value,displayScale());
 function applyVisibility(){
  const hasRun=!!view?.hasRun,entries=visibleComponents(settings,hasRun);
  const key=JSON.stringify([hasRun,entries.map(c=>c.kind)]);
  $("timer-window").classList.toggle("empty",!hasRun);
+ applySizeStyle(hasRun);
  if(key!==mountKey){
    mountKey=key;
    for(const m of mounted){m.iconObserver?.disconnect();m.labelObserver?.disconnect();}
@@ -52,13 +56,13 @@ function applyVisibility(){
        if(e.ctrlKey||!view||!m.listSettings||!e.deltaY)return;
        const scroll=m.el.querySelector(".lc-split-scroll"),c=m.listSettings;
        m.manualScrolling=true;
-       const top=wheelPixels(e.deltaY,e.deltaMode,c.height,scroll.clientHeight);
+       const rowHeight=pixels(c.height),top=wheelPixels(e.deltaY,e.deltaMode,rowHeight,scroll.clientHeight);
        if(m.kind==="subsplits"&&c.subMode==="contextual"){
          e.preventDefault();
          // The browse cursor moves in raw-split coordinates rather than in
          // collapsed display rows, so a new group replaces the old one.
          const before=m.browsePosition??Math.min(view.rows.length-1,view.index??0);
-         m.browsePosition=advanceBrowsePosition(view.rows,before,top,c.height);
+         m.browsePosition=advanceBrowsePosition(view.rows,before,top,rowHeight);
          renderSplits(m,view,m.rowKey,true);
        }else if(!scroll.contains(e.target)){
          e.preventDefault();scroll.scrollBy({top,behavior:"smooth"});
@@ -82,32 +86,32 @@ function applyVisibility(){
  mounted.forEach((m,i)=>{
    m.spec=entries[i];
    if(hasRun&&isTimer(m.kind)){
-     const configKey=JSON.stringify([settings.base,settings.timerSize,settings.timerFont,settings.timerFontSize,settings.useSystemFonts,settings.timerSystemSize,settings.timerSystemStyle,m.spec.settings]);
+     const configKey=JSON.stringify([settings.base,settings.timerSize,settings.timerFont,settings.timerFontSize,settings.useSystemFonts,settings.timerSystemSize,settings.timerSystemStyle,displayScale(),m.spec.settings]);
      if(m.configKey!==configKey){m.configKey=configKey;configureTimer(m);}
    }
    if(m.kind==="comparisonTime"){
      const c=m.settings=comparisonTimeSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=comparisonTimeHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(comparisonTimeHeight(c,settings));
      el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="text"){
      const c=m.settings=textSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=textHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(textHeight(c,settings));
      for(const side of ["left","right"]){
        const span=el.querySelector(".lc-text-"+side),font=textFont(c,side,settings,systemFontFamily);
-       Object.assign(span.style,{color:c[side+"OverrideColor"]?c[side+"Color"]:"",fontFamily:font.family,fontWeight:font.weight,fontStyle:font.style,fontSize:font.size+"px"});
+       Object.assign(span.style,{color:c[side+"OverrideColor"]?c[side+"Color"]:"",fontFamily:font.family,fontWeight:font.weight,fontStyle:font.style,fontSize:px(font.size)});
      }
    }
    if(m.kind==="graph"){
-     m.settings=graphSettings(m.spec.settings);m.el.style.height=graphHeight(m.settings)+"px";
+     m.settings=graphSettings(m.spec.settings);m.el.style.height=px(graphHeight(m.settings));
    }
    if(m.kind==="worldRecord"){
      const c=m.settings=worldRecordSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.classList.toggle("centered",c.centered);el.style.height=worldRecordHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.classList.toggle("centered",c.centered);el.style.height=px(worldRecordHeight(c,settings));
      for(const selector of [".lc-world-record-label",".lc-world-record-by",".lc-world-record-author"])el.querySelector(selector).style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
      refitWorldRecord(m);
@@ -115,14 +119,14 @@ function applyVisibility(){
    if(m.kind==="totalPlaytime"){
      const c=m.settings=totalPlaytimeSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=totalPlaytimeHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(totalPlaytimeHeight(c,settings));
      el.querySelector(".lc-total-playtime-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="sum"){
      const c=m.settings=sumOfBestSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=sumOfBestHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(sumOfBestHeight(c,settings));
      const label=el.querySelector(".lc-sum-label");
      label.style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
@@ -131,33 +135,33 @@ function applyVisibility(){
    if(m.kind==="runPrediction"){
      const c=m.settings=runPredictionSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=runPredictionHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(runPredictionHeight(c,settings));
      el.querySelector(".lc-run-prediction-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="previous"){
      const c=m.settings=previousSegmentSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=previousSegmentHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(previousSegmentHeight(c,settings));
      el.querySelector(".lc-previous-segment-label").style.color=c.overrideTextColor?c.textColor:"";
    }
    if(m.kind==="possibleTimeSave"){
      const c=m.settings=possibleTimeSaveSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=possibleTimeSaveHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(possibleTimeSaveHeight(c,settings));
      el.querySelector(".lc-possible-time-save-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="delta"){
      const c=m.settings=deltaSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=deltaHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(deltaHeight(c,settings));
      el.querySelector(".lc-delta-label").style.color=c.overrideTextColor?c.textColor:"";
    }
    if(m.kind==="currentComparison"){
      const c=m.settings=currentComparisonSettings(m.spec.settings,settings),el=m.el;
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
-     el.classList.toggle("two-rows",c.twoRows);el.style.height=currentComparisonHeight(c,settings)+"px";
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=px(currentComparisonHeight(c,settings));
      el.querySelector(".lc-current-comparison-label").style.color=c.overrideLabelColor?c.labelColor:"";
      el.querySelector(".lc-current-comparison-value").style.color=c.overrideComparisonColor?c.comparisonColor:"";
    }
@@ -166,8 +170,8 @@ function applyVisibility(){
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
      el.style.color=c.overrideColor?c.color:"";
      el.style.setProperty("--title-font-family",font.family);el.style.setProperty("--title-font-style",font.style);
-     el.style.setProperty("--title-font-weight",font.weight);el.style.setProperty("--title-font-size",font.size+"px");
-     el.style.height=titleHeight(c,settings,view)+"px";
+     el.style.setProperty("--title-font-weight",font.weight);el.style.setProperty("--title-font-size",px(font.size));
+     el.style.height=px(titleHeight(c,settings,view));
    }
  });
 }
@@ -208,8 +212,7 @@ function applyLayout(persist=true){
 async function refreshSystemFont(){
  if(!native||nativeEditorOpen)return;
  try{
-  const description=await invoke("system_font");
-  const family=fontProperties(description).family;
+  const family=systemFontCss(await invoke("system_font"));
   if(family!==systemFontFamily){systemFontFamily=family;if(settings.useSystemFonts)applyLayout(false);}
  }catch{} // A browser/system fallback is available if GTK cannot supply a name.
 }
@@ -218,7 +221,7 @@ function displayLayout(layout,persist){settings=layout;applyLayout(persist);}
 function resizeWindow(size){if(!native)return Promise.resolve();return invoke("set_timer_size",{width:Math.round(size.width),height:Math.round(size.height),minWidth:view?.hasRun?220:120});}
 // Serialize resize requests: a rapid series of spin-button changes, including
 // Cancel, must leave the window at the most recently requested geometry.
-let pendingSize=null,activeSize=null,resizing=false,lastRequestedHeight=null,lastRunWidth=RUN_SIZE.width;
+let pendingSize=null,activeSize=null,resizing=false,lastRequestedHeight=null,lastRunWidth=settings.layoutWidth??RUN_SIZE.width;
 async function queueWindowResize(size,initial=false){
  if(!native)return;
  pendingSize={size,initial:initial||pendingSize?.initial||false};
@@ -232,19 +235,37 @@ async function queueWindowResize(size,initial=false){
  }catch(e){lastRequestedHeight=null;notify(e);}
  finally{activeSize=null;resizing=false;if(pendingSize){const next=pendingSize;queueWindowResize(next.size,next.initial);}}
 }
-function syncRunHeight(initial=false){
+function naturalLayoutHeight(){return predictedLayoutHeight(settings,view);}
+function applySizeStyle(hasRun){
+ const el=$("timer-window"),scale=hasRun?settings.layoutScale:1;
+ // This is layout/rasterization scaling, not a compositor transform. Fonts
+ // are requested at their final pixel size; the renderer never stretches
+ // a pre-rendered timer texture.
+ el.style.removeProperty("transform");el.style.removeProperty("transform-origin");
+ el.style.setProperty("--layout-px",scaledPx(1,scale));
+ el.style.setProperty("--text-filters",glyphEffects(settings,scale).filter);
+ document.querySelector("#layout-text-outline feMorphology").setAttribute("radius",String(scale));
+ el.style.setProperty("--layout-vw","1vw");
+ for(const role of ["timer","times","text"]){
+   const font=layoutFont(settings,role,systemFontFamily);
+   el.style.setProperty("--"+role+"-font-family",font.family);
+   el.style.setProperty("--"+role+"-font-style",font.style);
+   el.style.setProperty("--"+role+"-font-weight",font.weight);
+   el.style.setProperty("--"+role+"-font-size",scaledPx(font.size,scale));
+ }
+ el.style.setProperty("--timer-size",scaledPx(settings.timerSize,scale));
+ el.style.setProperty("--row-size",scaledPx(settings.rowSize,scale));
+ const explicitPreview=!native&&hasRun&&settings.layoutWidth!=null;
+ el.style.width=explicitPreview?settings.layoutWidth+"px":"100%";
+ el.style.height=explicitPreview?scaledLayoutHeight(naturalLayoutHeight(),scale)+"px":"100%";
+ if(explicitPreview)el.style.setProperty("--layout-vw",settings.layoutWidth/100+"px");
+}
+function syncRunHeight(initial=false,forcedWidth=null){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
- const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||c.kind==="sum"||c.kind==="totalPlaytime"||c.kind==="worldRecord"||c.kind==="graph"||c.kind==="text"||c.kind==="title"||isTimer(c.kind));
- if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize({...RUN_SIZE,width:lastRunWidth},true);return;}
- const targetHeight=Math.max(44,runLayoutHeight(entries));
- const available=window.screen?.availHeight;
- const height=Number.isFinite(available)&&available>44?Math.min(targetHeight,available):targetHeight;
- if(!initial&&height===lastRequestedHeight)return;
+ const height=scaledLayoutHeight(naturalLayoutHeight(),settings.layoutScale,window.screen?.availHeight);
+ if(!initial&&forcedWidth==null&&height===lastRequestedHeight)return;
  lastRequestedHeight=height;
- // The initial compact window expands to the usual width; setting edits
- // preserve the current width even while the height changes.
- const width=initial?lastRunWidth:pendingSize?.size.width??activeSize?.width??window.innerWidth;
+ const width=forcedWidth??(initial?lastRunWidth:pendingSize?.size.width??activeSize?.width??window.innerWidth);
  queueWindowResize({width,height},initial);
 }
 function color(el,d){el.classList.toggle("ahead",d!=null&&d<0);el.classList.toggle("behind",d!=null&&d>0);}
@@ -288,35 +309,35 @@ function fitSplitColumns(m,c){
  const measure=(cell,kind)=>{
    const value=cell.textContent;if(!value)return 0;
    if(!styles.has(kind)){
-     const font=getComputedStyle(cell);styles.set(kind,`${font.fontWeight} ${font.fontSize} ${font.fontFamily}`);
+     const font=getComputedStyle(cell);styles.set(kind,`${font.fontStyle} ${font.fontWeight} ${font.fontSize} ${font.fontFamily}`);
    }
    const font=styles.get(kind),key=font+"|"+value;if(measures.has(key))return measures.get(key);
-   if(!columnContext)return value.length*8+2;
+   if(!columnContext)return pixels(value.length*8+2);
    columnContext.font=font;
    if(!digitsByFont.has(font))digitsByFont.set(font,"0123456789".split("").reduce((a,b)=>columnContext.measureText(a).width>=columnContext.measureText(b).width?a:b));
    const widest=digitsByFont.get(font);
-   const width=Math.ceil(Math.max(columnContext.measureText(value).width,columnContext.measureText(value.replace(/\d/g,widest)).width))+2;
+   const width=Math.ceil(Math.max(columnContext.measureText(value).width,columnContext.measureText(value.replace(/\d/g,widest)).width))+pixels(2);
    measures.set(key,width);return width;
  };
  for(const cell of el.querySelectorAll(".split-column")){
    const j=+cell.dataset.column; widths[j]=Math.max(widths[j],measure(cell,cell.classList.contains("delta")?"delta":"time"));
  }
- if(c.columnLabels)for(const [j,cell] of [...header.children].slice(1).entries())widths[j]=Math.max(widths[j],Math.min(100,measure(cell,"header")));
+ if(c.columnLabels)for(const [j,cell] of [...header.children].slice(1).entries())widths[j]=Math.max(widths[j],Math.min(pixels(100),measure(cell,"header")));
  // Even when the delta is empty, reserve only the width of a short value,
  // rather than a large fixed column. This avoids a jump at the first split.
- const sampleWidth=(text,size)=>{if(!columnContext)return text.length*8;const f=layoutFont(settings,"times",systemFontFamily);columnContext.font=`${f.weight} ${f.size}px ${f.family}`;return Math.ceil(columnContext.measureText(text).width)+2;};
+ const sampleWidth=text=>{if(!columnContext)return pixels(text.length*8);const f=layoutFont(settings,"times",systemFontFamily);columnContext.font=`${f.style} ${f.weight} ${px(f.size)} ${f.family}`;return Math.ceil(columnContext.measureText(text).width)+pixels(2);};
  for(let j=0;j<widths.length;j++){
    const column=c.columns[j],isDelta=column.type==="delta"||column.type==="segmentDelta";
    const digits=+(isDelta?c.deltaAccuracy:c.timeAccuracy);
    const sample=(isDelta?"+0":"0:00")+(digits?"."+"0".repeat(digits):"");
-   widths[j]=Math.max(widths[j],sampleWidth(sample,isDelta?12:14));
+   widths[j]=Math.max(widths[j],sampleWidth(sample));
  }
  const grid=splitGrid(widths);if(m.columnGrid===grid)return;m.columnGrid=grid;el.style.setProperty("--split-grid",grid);
 }
 function createSplitRow(r,i,v,c,entry=null){
  const row=document.createElement("div"),active=i!=null&&v.index!=null&&(entry?.activeIndex??i)===v.index&&v.phase!=="Ended",position=active?"Current":v.index!=null&&i<v.index?"Before":"After";
  row.className="split"+(i%2?" alternate":"")+(active?" current":"")+(c.twoRows?" two-rows":"");
- row.style.height=c.height+"px";
+ row.style.height=px(c.height);
  if(c.thinSeparators)row.classList.add("thin-separator");
  row.style.background=active?splitBackground(c.currentMode,c.currentColor,c.currentColor2):c.backgroundMode==="alternating"?(i%2?c.backgroundColor2:c.backgroundColor):"transparent";
  row.dataset.index=i??"";
@@ -325,7 +346,7 @@ function createSplitRow(r,i,v,c,entry=null){
  const name=document.createElement("span");name.className="split-name"+((entry?entry.indent:r?.name.startsWith("-"))?" sub":"");
  const blankIcon=reserveBlankIcon(entry,c);
  if(r&&c.icons&&!entry?.hideIcon&&(r.iconId!=null||blankIcon)){
-  const img=document.createElement("img");img.className="split-icon";img.hidden=!blankIcon;img.style.visibility="hidden";img.alt="";img.style.width=img.style.height=Math.floor(c.height*c.iconSize/100/(c.twoRows?2:1))+"px";if(c.iconShadows)img.classList.add("shadow");if(r.iconId==null){img.classList.add("empty-icon");img.removeAttribute("src");}name.append(img);fetchRowIcon(img,i,r.iconId);
+  const img=document.createElement("img");img.className="split-icon";img.hidden=!blankIcon;img.style.visibility="hidden";img.alt="";img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100/(c.twoRows?2:1)));if(c.iconShadows)img.classList.add("shadow");if(r.iconId==null){img.classList.add("empty-icon");img.removeAttribute("src");}name.append(img);fetchRowIcon(img,i,r.iconId);
  }
  const label=document.createElement("span");label.className="split-name-text";label.textContent=entry?.name??r?.name??"";if(r&&c.abbreviate)label.classList.add("abbreviate");
  name.append(label);if(c.nameOverride)name.style.color=c["name"+position];row.append(name);
@@ -355,9 +376,9 @@ function updateSplitValues(row,i,v,c,position){
  return changed;
 }
 function createSectionHeader(entry,v,c){
- const row=document.createElement("div");row.className="split-section-header";row.style.height=c.height+"px";row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
+ const row=document.createElement("div");row.className="split-section-header";row.style.height=px(c.height);row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
  const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
- if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=Math.floor(c.height*c.iconSize/100)+"px";if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
+ if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100));if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
  const label=document.createElement("span");label.textContent=c.sectionName?entry.name:"";name.append(label);
  const times=document.createElement("span");times.className="section-values";
  const target=document.createElement("span");target.className="section-total";if(c.sectionTextOverride)target.style.color=c.sectionTimeColor;
@@ -374,30 +395,31 @@ function updateSectionHeader(row,group,v,c){
 }
 function renderSplits(m,v,rowKey,browseMoved=false){
  const sub=m.kind==="subsplits",c=normalizeSplits(m.spec.settings,settings,m.kind),el=m.el,scroll=el.querySelector(".lc-split-scroll"),pin=el.querySelector(".lc-last-split"),header=el.querySelector(".lc-split-header");
- const oldTop=scroll.scrollTop,oldHeight=m.listSettings?.height??c.height,oldEntries=m.scrollEntries;
+ const scale=displayScale(),rowHeight=pixels(c.height);
+ const oldTop=scroll.scrollTop,oldHeight=m.renderedRowHeight??rowHeight,oldEntries=m.scrollEntries;
  el.style.background=c.backgroundMode==="alternating"?c.backgroundColor:splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
- el.style.setProperty("--split-height",c.height+"px");
- el.style.flexBasis=splitAreaHeight(c)+"px";
- const height=el.getBoundingClientRect().height,capacity=height>0?splitCapacity(c,height):c.total;
+ el.style.setProperty("--split-height",px(c.height));
+ el.style.flexBasis=px(splitAreaHeight(c));
+ const height=el.offsetHeight,capacity=height>0?splitCapacity(c,height,scale):c.total;
  const anchor=JSON.stringify([v.path,v.game,v.category,v.rows.length,v.index,v.phase==="NotRunning",c.subMode,c.onlyCurrent,c.sectionHeader,c.minSectionsBefore]);
  const reset=m.scrollAnchor!==anchor;
  if(reset){m.scrollAnchor=anchor;m.manualScrolling=false;m.browsePosition=null;}
  const browse=sub&&c.subMode==="contextual"&&m.manualScrolling&&Number.isFinite(m.browsePosition);
  const plan=sub?subsplitScrollPlan(v.rows,v.index,c,capacity,browse?m.browsePosition:null):splitScrollPlan(v.rows.length,v.index,c,capacity);
- m.rowKey=rowKey;m.listSettings=c;
- const key=JSON.stringify([rowKey,c,capacity,settings.textFont,settings.timesFont,settings.useSystemFonts,settings.textSystemStyle,settings.timesSystemStyle,settings.textSystemSize,settings.timesSystemSize,systemFontFamily,browse?plan.focusGroupStart:null]);
+ m.rowKey=rowKey;m.listSettings=c;m.renderedRowHeight=rowHeight;
+ const key=JSON.stringify([rowKey,c,capacity,scale,settings.textFont,settings.timesFont,settings.textFontSize,settings.timesFontSize,settings.useSystemFonts,settings.textSystemStyle,settings.timesSystemStyle,settings.textSystemSize,settings.timesSystemSize,systemFontFamily,browse?plan.focusGroupStart:null]);
  const makeRow=entry=>entry==null?createSplitRow(null,null,v,c):sub?entry.kind==="header"?createSectionHeader(entry,v,c):createSplitRow(v.rows[entry.i],entry.i,v,c,entry):createSplitRow(v.rows[entry],entry,v,c);
  if(key!==m.splitKey){
   m.splitKey=key;header.hidden=!c.columnLabels;header.style.color=c.labelColor;
   const spacer=document.createElement("span");header.replaceChildren(spacer,...c.columns.map(column=>{const s=document.createElement("span");s.textContent=column.name;return s;}));
   // Render the full projected list inside a fixed-height scroll viewport.
   // The final split always stays outside that scroll container.
-  scroll.style.maxHeight=plan.slots*c.height+"px";
+  scroll.style.maxHeight=px(plan.slots*c.height);
   scroll.style.flex=plan.pinned!=null&&!c.lockLast?"0 1 auto":"1 1 auto";
   pin.style.marginTop=plan.pinned!=null&&c.lockLast?"auto":"0";
   scroll.replaceChildren(...plan.rows.map(makeRow));
   pin.replaceChildren(...(plan.pinned!=null?[makeRow(plan.pinned)]:[]));
-  pin.style.borderTop=c.lastSeparator&&c.lockLast?"1px solid #666":"none";
+  pin.style.borderTop=c.lastSeparator&&c.lockLast?(px(1)+" solid #666"):"none";
   if(c.lastSeparator&&v.rows.length>1){
     if(plan.pinned!=null&&!c.lockLast)pin.firstElementChild?.classList.add("last-separator");
     else if(plan.pinned==null)scroll.querySelector(`[data-index="${v.rows.length-1}"]`)?.classList.add("last-separator");
@@ -407,22 +429,22 @@ function renderSplits(m,v,rowKey,browseMoved=false){
   if(m.manualScrolling&&!reset&&oldEntries){
     const oldIndex=Math.floor(oldTop/oldHeight),oldEntry=oldEntries[oldIndex],offset=oldTop-oldIndex*oldHeight;
     const mapped=sub?projectedAnchorIndex(plan.rows,oldEntry):plan.rows.indexOf(oldEntry);
-    scroll.scrollTop=mapped>=0?mapped*c.height+Math.min(offset,c.height-1):oldTop;
-  }else scroll.scrollTop=plan.start*c.height;
+    scroll.scrollTop=mapped>=0?mapped*rowHeight+Math.min(offset/oldHeight*rowHeight,Math.max(0,rowHeight-1)):oldTop/oldHeight*rowHeight;
+  }else scroll.scrollTop=plan.start*rowHeight;
   m.scrollEntries=plan.rows;
   fitSplitColumns(m,c);observeRowIcons(m);
  }else if(v.index!=null&&v.phase!=="Ended"){
   const row=el.querySelector(sub?`[data-active-index="${v.index}"]`:`[data-index="${v.index}"]`);if(row&&updateSplitValues(row,+row.dataset.index,v,c,"Current"))fitSplitColumns(m,c);
   if(sub)for(const row of el.querySelectorAll(".split-section-header"))updateSectionHeader(row,{start:+row.dataset.sectionStart,end:+row.dataset.sectionEnd},v,c);
  }
- if(browse&&browseMoved)scroll.scrollTo({top:plan.scrollPosition*c.height,behavior:"smooth"});
+ if(browse&&browseMoved)scroll.scrollTo({top:plan.scrollPosition*rowHeight,behavior:"smooth"});
 }
 function fontStyle(el,font){
  const match=font.match(/\s+(\d+(?:\.\d+)?)$/),size=match?Number(match[1]):10;
  let family=match?font.slice(0,match.index):font;
  const bold=/\b(?:Bold|Semibold|Heavy|Black)\b/i.test(family),italic=/\b(?:Italic|Oblique)\b/i.test(family);
  family=family.replace(/\b(?:Bold|Semibold|Heavy|Black|Italic|Oblique|Regular|Medium|Light)\b/gi,"").trim();
- el.style.fontFamily=family||"sans-serif";el.style.fontWeight=bold?"700":"400";el.style.fontStyle=italic?"italic":"normal";el.style.fontSize=size*4/3+"px";
+ el.style.fontFamily=family||"sans-serif";el.style.fontWeight=bold?"700":"400";el.style.fontStyle=italic?"italic":"normal";el.style.fontSize=px(size*4/3);
 }
 function configureTimer(m){
  const c=m.settings=timerSettings(m.kind,{backgroundColor:settings.base,...m.spec.settings},settings.timerSize,view?.comparisons);
@@ -432,19 +454,19 @@ function configureTimer(m){
  el.style.background=bg;
  const clock=detailed?el.querySelector(".lc-attempt-clock"):el;
  function setupClock(clock,size,frac,gradient){
-   clock.style.setProperty("--component-size",size*timerFontScale(settings)+"px");clock.style.setProperty("--fraction-ratio",frac/100);
+   clock.style.setProperty("--component-size",px(size*timerFontScale(settings)));clock.style.setProperty("--fraction-ratio",frac/100);
    clock.classList.toggle("clock-gradient",gradient);
  }
  if(!detailed){
-   el.style.height=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";setupClock(clock,c.height-10,c.decimalSize,c.gradient);
+   el.style.height=px(Math.ceil(c.height*Math.max(1,timerFontScale(settings))));setupClock(clock,c.height-10,c.decimalSize,c.gradient);
    el.classList.toggle("clock-centered",c.center);
  }else{
    // Reserve the same height before and during the run, regardless of annotations.
-   el.style.height=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";
+   el.style.height=px(Math.ceil(c.height*Math.max(1,timerFontScale(settings))));
    setupClock(clock,Math.max(25,(c.height-22)*(1-c.segmentSize/100)),c.decimalSize,c.gradient);
    const segment=el.querySelector(".lc-segment-clock");setupClock(segment,Math.max(16,(c.height-22)*c.segmentSize/100),c.segmentDecimalSize,c.segmentGradient);
    const name=el.querySelector(".lc-detailed-name");fontStyle(name,c.nameFont);name.style.color=c.nameColor;
-   const icon=el.querySelector(".lc-detailed-icon");icon.style.width=c.iconSize+"px";icon.style.height=c.iconSize+"px";
+   const icon=el.querySelector(".lc-detailed-icon");icon.style.width=px(c.iconSize);icon.style.height=px(c.iconSize);
    el.querySelectorAll(".lc-comparison-label").forEach(e=>{fontStyle(e,c.labelFont);e.style.color=c.labelColor;});
    el.querySelectorAll(".lc-comparison-time").forEach(e=>{fontStyle(e,c.timeFont);e.style.color=c.timeColor;});
    el.querySelectorAll(".lc-comparison")[1].hidden=c.hideSecond;
@@ -480,7 +502,7 @@ function renderTitle(m,v){
  const url=result.icon?gameIcon(v):null;
  icon.hidden=!url;
  if(url&&icon.getAttribute("src")!==url){icon.src=url;icon.onerror=()=>{icon.hidden=true;};}
- const h=titleHeight(c,settings,v)+"px",changed=el.style.height!==h;el.style.height=h;
+ const h=px(titleHeight(c,settings,v)),changed=el.style.height!==h;el.style.height=h;
  return changed;
 }
 function setClock(clock,time,fmt,digits,colorValue,phase){
@@ -558,7 +580,7 @@ function render(v){
      if(value.textContent!==result.text){value.textContent=result.text;fitSumOfBestLabel(q(".lc-sum-label"));}
    }
  }
- if(initial||(categoryChanged||titleResized)&&v.hasRun)syncRunHeight(initial);
+ if(initial||(categoryChanged||titleResized)&&v.hasRun){applySizeStyle(v.hasRun);syncRunHeight(initial);}
  syncMouse();
  if(v.resetPending)maybeConfirmReset();
 }
@@ -775,8 +797,42 @@ function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
  for(const label of ["Cancel","OK"]){const b=document.createElement("button");b.type="submit";b.value=label;b.textContent=label;buttons.append(b);}
  form.append(buttons);panel.append(form);document.body.append(panel);panel.addEventListener("close",()=>{if(panel.returnValue==="OK"){for(const [i,v] of values)draft[i].settings=v;Object.assign(outerGlobal,globalDraft);}live(draft,outerGlobal);panel.remove();onClose();},{once:true});panel.showModal();
 }
+function predictedLayoutHeight(layout,v){
+ const metrics={comparisonTime:comparisonTimeHeight,currentComparison:currentComparisonHeight,delta:deltaHeight,possibleTimeSave:possibleTimeSaveHeight,previous:previousSegmentHeight,runPrediction:runPredictionHeight,sum:sumOfBestHeight,totalPlaytime:totalPlaytimeHeight,worldRecord:worldRecordHeight,text:textHeight};
+ return Math.max(44,runLayoutHeight(visibleComponents(layout,true).map(c=>{
+  if(isSplitList(c.kind))return {kind:c.kind,settings:normalizeSplits(c.settings,layout,c.kind)};
+  const height=isTimer(c.kind)?Math.ceil(timerSettings(c.kind,c.settings,layout.timerSize).height*Math.max(1,timerFontScale(layout))):
+    c.kind==="title"?titleHeight(titleSettings(c.settings,layout),layout,v):c.kind==="graph"?graphHeight(c.settings):
+    metrics[c.kind]?metrics[c.kind](c.settings,layout):c.kind==="separator"?1:c.kind==="blank"?12:0;
+  return {kind:c.kind,height};
+ })));
+}
+function previewSizeDialog(draft,outerGlobal,live){
+ const initial={...layoutGeometry(outerGlobal)};
+ const natural=view?.hasRun?naturalLayoutHeight():predictedLayoutHeight(normalizeLayout({...settings,...outerGlobal,components:draft}),view);
+ const original={width:initial.layoutWidth??RUN_SIZE.width,height:scaledLayoutHeight(natural,initial.layoutScale)};
+ const panel=document.createElement("dialog"),form=document.createElement("form");form.method="dialog";
+ const title=document.createElement("h2");title.textContent="Set Layout Size";
+ const w=input("number",original.width),h=input("number",original.height);
+ for(const [field,min,max] of [[w,SIZE_LIMITS.minWidth,SIZE_LIMITS.maxWidth],[h,SIZE_LIMITS.minHeight,SIZE_LIMITS.maxHeight]]){field.min=min;field.max=max;field.step=1;field.required=true;}
+ const [aspectLabel,aspect]=check("Keep Aspect Ratio",false);let ratio=original.width/original.height;
+ aspect.onchange=()=>{if(aspect.checked)ratio=Number(w.value)/Number(h.value);};
+ const change=axis=>{
+  if(!w.checkValidity()||!h.checkValidity())return;
+  const size=aspect.checked?sizeWithAspect(Number(w.value),Number(h.value),ratio,axis):{width:Number(w.value),height:Number(h.value)};
+  w.value=size.width;h.value=size.height;
+  outerGlobal.layoutWidth=size.width;outerGlobal.layoutScale=size.height===original.height?initial.layoutScale:size.height/natural;live(draft);
+ };
+ w.oninput=()=>change("width");h.oninput=()=>change("height");
+ const actions=document.createElement("div");actions.className="actions";
+ for(const name of ["Cancel","OK"]){const b=document.createElement("button");b.type="submit";b.value=name;b.textContent=name;actions.append(b);}
+ form.append(title,field("Width",w),field("Height",h),aspectLabel,actions);panel.append(form);document.body.append(panel);
+ panel.addEventListener("close",()=>{if(panel.returnValue!=="OK"){Object.assign(outerGlobal,initial);live(draft);}panel.remove();},{once:true});panel.showModal();
+}
 async function editLayout(){
  if(native){
+   if(nativeEditorOpen)return;
+   await refreshSystemFont();
    if(nativeEditorOpen)return;
    nativeEditorOpen=true;syncMouse();
    const session=++layoutSessionId;
@@ -787,15 +843,15 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(opaqueWindow),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,defaultLayout:defaultLayoutDraft(),components:original.components,global:{...globalLayoutSettings(original),...layoutGeometry(original),...(view?.hasRun?{layoutWidth:Math.round(window.innerWidth)}:{})},currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(opaqueWindow),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,screenWidth:window.screen?.availWidth||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.round(m.el.offsetHeight/displayScale())]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
-   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;syncMouse();}
-   if(committed)syncRunHeight();
+   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;syncMouse();refreshSystemFont();}
+   if(committed){lastRunWidth=settings.layoutWidth??lastRunWidth;syncRunHeight(false,settings.layoutWidth);}
    return;
  }
  if($("editor").open)return;
  const edit=createLayoutEditSession(settings,displayLayout);
- const outerGlobal=globalLayoutSettings(settings);
+ const outerGlobal={...globalLayoutSettings(settings),...layoutGeometry(settings)};
  let draft=settings.components.map(c=>({...c,settings:c.settings?{...c.settings}:undefined})),selected=0,dragged=null;
  const live=(components,global=outerGlobal)=>edit.preview({components,global});
  const grid=document.createElement("div");grid.className="layout-edit-grid";
@@ -808,7 +864,17 @@ async function editLayout(){
  const move=to=>{draft=moveComponent(draft,selected,to);selected=to;draw();live(draft);};
  const up=button("↑","Move up",()=>move(selected-1)),down=button("↓","Move down",()=>move(selected+1));
  picker.onchange=()=>{if(picker.value&&draft.length<128){draft=appendComponent(draft,picker.value);selected=draft.length-1;draw();list.lastElementChild?.scrollIntoView({block:"nearest"});live(draft);}picker.value="";picker.hidden=true;};
- toolbar.append(add,picker,remove,up,down);grid.append(toolbar,list);
+ const restore=button("↶","Restore default layout",()=>{
+   const panel=document.createElement("dialog"),form=document.createElement("form");form.method="dialog";
+   const question=document.createElement("p");question.textContent="Restore default layout?";
+   const actions=document.createElement("div");actions.className="actions";
+   for(const name of ["No","Yes"]){const b=document.createElement("button");b.type="submit";b.value=name;b.textContent=name;if(name==="Yes")b.className="restore-yes";actions.append(b);}
+   form.append(question,actions);panel.append(form);document.body.append(panel);
+   panel.addEventListener("close",()=>{if(panel.returnValue==="Yes"){
+     const defaults=defaultLayoutDraft();draft=defaults.components;Object.assign(outerGlobal,defaults.global);selected=0;draw();live(draft);
+   }panel.remove();},{once:true});panel.showModal();
+ });
+ restore.classList.add("restore-layout");toolbar.append(add,picker,remove,up,down,restore);grid.append(toolbar,list);
  function draw(){
    list.replaceChildren(...draft.map((c,i)=>{
      const row=button(componentLabel(c,view?.comparison),componentLabel(c,view?.comparison),()=>{selected=i;for(const [j,child] of [...list.children].entries())child.setAttribute("aria-selected",String(j===i));remove.disabled=draft.length<=1;up.disabled=i<=0;down.disabled=i>=draft.length-1;});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;row.ondblclick=()=>previewTimerSettings(draft,i,live,outerGlobal,draw);
@@ -820,16 +886,22 @@ async function editLayout(){
    remove.disabled=draft.length<=1;up.disabled=selected<=0;down.disabled=selected>=draft.length-1;add.disabled=draft.length>=128;
  }
  const footer=document.createElement("div");footer.className="layout-edit-footer";
- for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>previewTimerSettings(draft,-1,live,outerGlobal,draw));b.disabled=label!=="Layout";footer.append(b);}
+ footer.append(button("Layout","Layout",()=>previewTimerSettings(draft,-1,live,outerGlobal,draw)),
+  button("Set Size","Set Size",()=>previewSizeDialog(draft,outerGlobal,live)));
  for(const label of ["Horizontal","Vertical"]){const l=document.createElement("label"),r=input("radio",label);r.name="layout-direction";r.checked=label==="Vertical";r.disabled=label==="Horizontal";l.append(r,label);footer.append(l);}
  draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish({components:draft,global:outerGlobal});return true;});
  $("editor").addEventListener("close",()=>edit.finish(),{once:true});
 }
-async function saveLayout(){if(native){if(await invoke("save_layout",{json:JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop")),null,2)}))notify("Layout saved");return;}const blob=new Blob([JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop")),null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="layout.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function saveLayout(){
+ const json=serializeLayout(settings);
+ if(native){if(await invoke("save_layout",{json}))notify("Layout saved");return;}
+ const blob=new Blob([json],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+ a.href=url;a.download="layout."+LAYOUT_EXTENSION;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function importLayout(json){
  const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
- settings=normalizeLayout(parsed);applyLayout();
+ settings=normalizeLayout(parsed);lastRunWidth=settings.layoutWidth??lastRunWidth;applyLayout();syncRunHeight(false,settings.layoutWidth);
  if(parsed.legacy?.format==="lsl"){const n=settings.components.filter(c=>!supported(c)).length;notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));}
 }
 async function openLayout(){if(native){const json=await invoke("open_layout");if(json!=null)importLayout(json);}else $("layout-file").click();}

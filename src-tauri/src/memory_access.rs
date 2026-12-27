@@ -38,7 +38,14 @@ fn shell_quote(path:&Path)->String{format!("'{}'",path.to_string_lossy().replace
 fn manual(exe:&Path,enable:bool)->String{
     format!("sudo setcap {} {}",if enable{"CAP_SYS_PTRACE=+eip"}else{"-r"},shell_quote(exe))
 }
+fn appimage_session()->bool{
+    std::env::var_os("APPIMAGE").is_some_and(|value|!value.is_empty())
+}
+const APPIMAGE_LIMITATION:&str="Read-memory permission is unavailable in AppImage. Install the DEB or RPM package, or use a regular build.";
 fn change(enable:bool)->Result<(),String>{
+    // The executable inside an AppImage is mounted read-only (or temporarily
+    // extracted). Granting file capabilities there cannot survive a restart.
+    if appimage_session(){return Err(APPIMAGE_LIMITATION.into());}
     let exe=executable()?;
     let caps=capabilities(&exe)?;
     if !only_ptrace(&caps){
@@ -69,10 +76,17 @@ fn restart_dialog(parent:&gtk::Dialog,app:&AppHandle){
     // before closing an active attempt or an editor with potentially unsaved splits.
     let may_lose_work=app.state::<crate::Shared>().lock().map(|e|e.editing||
         (e.has_run&&(e.path.is_none()||e.timer.run().has_been_modified()||e.timer.current_phase()!=livesplit_core::TimerPhase::NotRunning))).unwrap_or(true);
-    if may_lose_work{dialog.set_secondary_text(Some("Unsaved changes or an active attempt will be lost. Choose Restart later to keep working."));}
+    // A dev URL may be backed by the CLI's temporary HTTP server. Tauri
+    // restarting the binary does not restart that server, so never relaunch
+    // a server-backed binary into a dead or unrelated localhost endpoint.
+    let dev_server=app.config().build.dev_url.is_some();
+    let mut notes=Vec::new();
+    if dev_server{notes.push("This development build uses a temporary web server. Close LnxSplit and launch it with npm run dev (tauri dev --no-dev-server).");}
+    if may_lose_work{notes.push("Unsaved changes or an active attempt will be lost. Choose Restart later to keep working.");}
+    if !notes.is_empty(){dialog.set_secondary_text(Some(&notes.join("\n\n")));}
     let later=dialog.add_button("Restart later",gtk::ResponseType::No);
     later.style_context().remove_class("suggested-action");
-    let now=dialog.add_button("Restart now",gtk::ResponseType::Yes);
+    let now=dialog.add_button(if dev_server{"Close LnxSplit"}else{"Restart now"},gtk::ResponseType::Yes);
     now.style_context().add_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Yes);
     let choice=dialog.run();unsafe{dialog.destroy()};
@@ -82,7 +96,9 @@ fn restart_dialog(parent:&gtk::Dialog,app:&AppHandle){
         // Tauri for a real restart so RunEvent::Exit runs and clears the
         // XWayland recovery marker before the next process starts.
         parent.response(gtk::ResponseType::Cancel);
-        let app=app.clone();glib::idle_add_local_once(move||app.request_restart());
+        let app=app.clone();glib::idle_add_local_once(move||{
+            if dev_server{app.exit(0);}else{app.request_restart();}
+        });
     }
 }
 fn label(text:&str)->gtk::Label{
@@ -99,6 +115,12 @@ pub fn section(parent:&gtk::Dialog,highlight:bool,app:AppHandle)->(gtk::Frame,gt
     let check=gtk::CheckButton::with_label("Allow LnxSplit to read memory");check.set_active(installed);
     body.pack_start(&check,false,false,0);
     body.pack_start(&label("Required for auto splitters that read game memory. Administrator authorization is required."),false,false,0);
+    if appimage_session(){
+        check.set_sensitive(false);
+        check.set_tooltip_text(Some(APPIMAGE_LIMITATION));
+        body.pack_start(&label(APPIMAGE_LIMITATION),false,false,0);
+        return (frame,check);
+    }
     let status=label("");
     status.set_no_show_all(true);status.hide();
     body.pack_start(&status,false,false,0);

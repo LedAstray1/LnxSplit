@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createLayoutEditSession,layoutSettingsTabs} from "../ui/layout-edit-session.js";
+import {createLayoutEditSession,layoutSettingsTabs,defaultLayoutDraft} from "../ui/layout-edit-session.js";
 import {normalizeLayout} from "../ui/layout-model.js";
 
 const original=()=>normalizeLayout({base:"#171717",components:[{kind:"title"},{kind:"timer",settings:{height:72}},{kind:"splits"}]});
@@ -52,4 +52,32 @@ test("tabs include global page and every ordered instance, even unavailable sett
   {index:-1,label:"Layout"},{index:0,label:"Splits"},{index:1,label:"Timer"},
   {index:2,label:"Graph (not supported yet)"},{index:3,label:"Timer"},{index:4,label:"Detailed Timer"}
  ]);
+});
+test("Set Size previews and nested cancel do not persist geometry; outer OK saves it",()=>{
+ const saved=normalizeLayout({...original(),layoutWidth:320,layoutScale:1}),{events,display}=track();
+ const session=createLayoutEditSession(saved,display,11),components=saved.components;
+ session.accept({session:11,revision:1,components,global:{layoutWidth:400,layoutScale:1.5}});
+ assert.equal(events.at(-1).layout.layoutWidth,400);assert.equal(events.at(-1).layout.layoutScale,1.5);
+ session.accept({session:11,revision:2,components,global:{layoutWidth:320,layoutScale:1}});
+ assert.equal(events.at(-1).layout.layoutWidth,320);assert.equal(events.at(-1).persist,false);
+ session.finish({components,global:{layoutWidth:450,layoutScale:0.8}});
+ assert.equal(events.at(-1).layout.layoutWidth,450);assert.equal(events.at(-1).layout.layoutScale,0.8);assert.equal(events.at(-1).persist,true);
+ const second=createLayoutEditSession(saved,display);
+ second.preview({components,global:{layoutWidth:420,layoutScale:2}});
+ second.finish(null);
+ assert.equal(events.at(-1).layout,saved);
+});
+
+
+test("restore default clears imported metadata and changes only the current draft until OK",()=>{
+ const saved=normalizeLayout({...original(),layoutWidth:490,layoutScale:2,useSystemFonts:false,legacy:{format:"lsl",source:"<Layout/>"}});
+ const defaults=defaultLayoutDraft(),{events,display}=track();
+ const canceled=createLayoutEditSession(saved,display);
+ canceled.preview(defaults);
+ assert.deepEqual(events.at(-1).layout,normalizeLayout());assert.equal(events.at(-1).persist,false);
+ canceled.finish();
+ assert.equal(events.at(-1).layout,saved);assert.equal(events.at(-1).persist,false);
+ const confirmed=createLayoutEditSession(saved,display);
+ confirmed.preview(defaults);confirmed.finish(defaults);
+ assert.deepEqual(events.at(-1).layout,normalizeLayout());assert.equal(events.at(-1).persist,true);
 });
