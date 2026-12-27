@@ -61,6 +61,7 @@ struct View {
     has_run: bool,
     game: String,
     category: String,
+    metadata: serde_json::Value,
     attempts: u32,
     finished_runs: usize,
     total_playtime: f64,
@@ -123,6 +124,11 @@ fn view(engine: &Engine) -> View {
         has_run: engine.has_run,
         game: run.game_name().into(),
         category: run.category_name().into(),
+        metadata: serde_json::json!({
+            "region":run.metadata().region_name(),
+            "platform":run.metadata().platform_name(),
+            "variables":run.metadata().speedrun_com_variables().map(|(name,value)|(name.to_string(),value.to_string())).collect::<std::collections::BTreeMap<String,String>>(),
+        }),
         attempts: run.attempt_count(),
         total_playtime: livesplit_core::analysis::total_playtime::calculate(t).total_seconds(),
         finished_runs: run.attempt_history().iter().filter(|attempt|{
@@ -357,7 +363,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, game_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }

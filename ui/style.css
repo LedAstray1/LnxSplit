@@ -97,10 +97,10 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .inline-background-row>[hidden]{display:none!important}
 
 /* Comparison Time: fixed component height keeps native geometry in sync with the preview. */
-.lc-total-playtime[data-component=totalPlaytime],.lc-sum[data-component=sum],.lc-run-prediction[data-component=runPrediction],.lc-previous-segment[data-component=previous],.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
-.lc-total-playtime .lc-total-playtime-label,.lc-sum .lc-sum-label,.lc-run-prediction .lc-run-prediction-label,.lc-previous-segment .lc-previous-segment-label,.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.lc-total-playtime .lc-value,.lc-sum .lc-value,.lc-run-prediction .lc-value,.lc-previous-segment .lc-value,.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
-.lc-total-playtime.two-rows,.lc-sum.two-rows,.lc-run-prediction.two-rows,.lc-previous-segment.two-rows,.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+.lc-world-record[data-component=worldRecord],.lc-total-playtime[data-component=totalPlaytime],.lc-sum[data-component=sum],.lc-run-prediction[data-component=runPrediction],.lc-previous-segment[data-component=previous],.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
+.lc-world-record .lc-world-record-label,.lc-total-playtime .lc-total-playtime-label,.lc-sum .lc-sum-label,.lc-run-prediction .lc-run-prediction-label,.lc-previous-segment .lc-previous-segment-label,.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lc-world-record .lc-value,.lc-total-playtime .lc-value,.lc-sum .lc-value,.lc-run-prediction .lc-value,.lc-previous-segment .lc-value,.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
+.lc-world-record.two-rows,.lc-total-playtime.two-rows,.lc-sum.two-rows,.lc-run-prediction.two-rows,.lc-previous-segment.two-rows,.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
 
 /* Global layout appearance applies only to the timer, never GTK dialogs. */
 #timer-window:not(.empty){position:relative;isolation:isolate;background:var(--layout-background,var(--base));font-family:var(--text-font-family);font-weight:var(--text-font-weight);font-style:var(--text-font-style);font-size:var(--text-font-size);color:var(--text)}
@@ -116,7 +116,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty) .lc-game{font-weight:var(--text-font-weight);font-size:calc(var(--text-font-size)*1.12)}
 #timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-clock{font-family:var(--timer-font-family);font-style:var(--timer-font-style);font-weight:var(--timer-font-weight)}
-#timer-window:not(.empty) :is(.lc-total-playtime,.lc-sum,.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
+#timer-window:not(.empty) :is(.lc-world-record,.lc-total-playtime,.lc-sum,.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
 #timer-window:not(.empty) :is(.lc-total-playtime,.lc-sum,.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{font-size:var(--text-font-size)}
 #timer-window:not(.empty) .lc-separator{background:var(--separators)}
@@ -131,7 +131,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 
 /* Composite the outline strictly outside the glyph, then add the offset
    shadow behind the complete glyph. Gradient fills are never stroked over. */
-#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span,.lc-previous-segment>span,.lc-run-prediction>span,.lc-sum>span,.lc-total-playtime>span){
+#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span,.lc-previous-segment>span,.lc-run-prediction>span,.lc-sum>span,.lc-total-playtime>span,.lc-world-record>span){
   filter:var(--text-filters,none);
 }
 
@@ -172,3 +172,17 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty) .lc-title :is(.lc-game,.lc-category,.lc-attempts){font-family:var(--title-font-family);font-style:var(--title-font-style);font-weight:var(--title-font-weight);font-size:var(--title-font-size);line-height:1.2;color:inherit}
 .lc-title .lc-category{margin-top:2px}
 #timer-window:not(.empty) .lc-title .lc-attempts{position:static;grid-column:3;grid-row:1;justify-self:end;min-width:0;padding-left:6px;font-size:calc(var(--title-font-size)*.8);align-self:start;white-space:nowrap}
+
+/* One typographic line: every part uses Layout's Text font. Only
+   player names may shrink/ellipsis; the label, time and "by" are protected. */
+.lc-world-record[data-component=worldRecord]:not(.two-rows){gap:.25em}
+.lc-world-record.centered:not(.two-rows){justify-content:center;justify-content:safe center}
+.lc-world-record .lc-world-record-label{flex:0 0 auto;min-width:max-content;overflow:visible;text-overflow:clip}
+.lc-world-record:not(.centered):not(.two-rows) .lc-world-record-label{flex:1 0 auto}
+.lc-world-record.centered.two-rows>span{text-align:center}
+.lc-world-record-result{display:flex;align-items:baseline;justify-content:flex-end;gap:.25em;min-width:0;flex:0 1 auto}
+.lc-world-record-by{flex:0 0 auto}
+.lc-world-record-author{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+.lc-world-record :is(.lc-world-record-by,.lc-world-record-author)[hidden]{display:none!important}
+.lc-world-record.centered.two-rows .lc-world-record-result{justify-content:center}
+#timer-window:not(.empty) .lc-world-record .lc-value{font-family:inherit;font-size:inherit;font-weight:inherit;font-style:inherit}

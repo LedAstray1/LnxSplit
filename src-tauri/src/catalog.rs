@@ -54,6 +54,33 @@ pub fn categories(game_id:&str)->Result<Vec<String>,String>{
     }
     Ok(result)
 }
+// Restricted read-only requests for the World Record resolver, never an
+// arbitrary URL proxy. All actual network IO runs off the GTK/timer thread.
+fn valid_speedrun_path(path:&str)->bool{
+    let id=|s:&str| !s.is_empty()&&s.len()<=32&&s.bytes().all(|b|b.is_ascii_alphanumeric());
+    let parts:Vec<_>=path.split('/').collect();
+    match parts.as_slice(){
+        ["games"]=>true,
+        ["games",game]=>id(game),
+        ["games",game,"categories"]=>id(game),
+        ["categories",category,"variables"]=>id(category),
+        ["leaderboards",game,"category",category]=>id(game)&&id(category),
+        _=>false,
+    }
+}
+#[tauri::command]
+pub async fn speedrun_get(path:String,params:std::collections::BTreeMap<String,String>)->Result<Value,String>{
+    if !valid_speedrun_path(&path)||params.len()>64||params.iter().any(|(k,v)|k.len()>64||v.len()>300||
+        !(matches!(k.as_str(),"name"|"max"|"top"|"embed"|"region"|"platform"|"timing")||k.strip_prefix("var-").is_some_and(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric())))){
+        return Err("Invalid Speedrun.com request.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move||{
+        let mut request=agent().get(&format!("https://www.speedrun.com/api/v1/{path}"));
+        for (k,v) in params{request=request.query(&k,&v);}
+        let response:Value=serde_json::from_str(&body(request)?).map_err(|e|e.to_string())?;
+        response.get("data").cloned().ok_or_else(||"Unexpected Speedrun.com response.".to_owned())
+    }).await.map_err(|e|e.to_string())?
+}
 pub fn same_name(a:&str,b:&str)->bool{a.trim().to_lowercase()==b.trim().to_lowercase()}
 pub fn parse_registry(xml:&str)->Result<Vec<AutoSplitter>,String>{
     let doc=roxmltree::Document::parse(xml).map_err(|e|e.to_string())?;
@@ -97,6 +124,15 @@ pub fn autosplitter<'a>(entries:&'a [AutoSplitter],name:&str)->Option<&'a AutoSp
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn world_record_requests_are_limited_to_public_api_routes(){
+        for path in ["games","games/game1","games/game1/categories","categories/cat1/variables","leaderboards/game1/category/cat1"]{
+            assert!(valid_speedrun_path(path),"{path}");
+        }
+        for path in ["https://example.com","games/../runs","games/a?b=c","/games","runs","leaderboards/game1/category/","games/a%2fb"]{
+            assert!(!valid_speedrun_path(path),"{path}");
+        }
+    }
     #[test]
     fn finds_alias_and_prefers_wasm(){
         let xml=r#"<AutoSplitters><AutoSplitter><Games><Game>Example</Game></Games><Description>Legacy</Description><URLs><URL>https://example.org/test.asl</URL></URLs></AutoSplitter><AutoSplitter><Games><Game>Example</Game><Game>Alias</Game></Games><Description>A &amp; B</Description><ScriptType>AutoSplittingRuntime</ScriptType><URLs><URL>https://example.org/test.wasm</URL></URLs></AutoSplitter></AutoSplitters>"#;

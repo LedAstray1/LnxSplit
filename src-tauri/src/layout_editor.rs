@@ -16,6 +16,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("previous", "Previous Segment"),
     ("sum", "Sum of Best"),
     ("totalPlaytime", "Total Playtime"),
+    ("worldRecord", "World Record"),
     ("comparisonTime", "Comparison Time"),
     ("currentComparison", "Current Comparison"),
     ("delta", "Delta"),
@@ -89,6 +90,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.runprediction.dll" => ("runPrediction", None),
         "livesplit.text.dll" => ("text", None),
         "livesplit.totalplaytime.dll" => ("totalPlaytime", None),
+        "livesplit.worldrecord.dll" => ("worldRecord", None),
         "pbchance.dll" => ("unsupported", Some("PB Chance")),
         _ => ("unsupported", None),
     }
@@ -266,7 +268,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"totalPlaytime"|"text"|"title"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"totalPlaytime"|"worldRecord"|"text"|"title"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -300,7 +302,7 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let l=font("left");let r=font("right");
                 if b("twoRows",false){((l+r)*1.1+8.0).ceil().max(48.0) as i32}else{(l.max(r)*1.1+8.0).ceil().max(28.0) as i32}
             },
-            "currentComparison"=>metric_height(b("twoRows",false),global,true),
+            "currentComparison"|"worldRecord"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
             other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
@@ -403,7 +405,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title","totalPlaytime","worldRecord"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -662,6 +664,17 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(48));
         let global=json!({"textFontSize":24,"timesFontSize":24}).as_object().unwrap().clone();
         assert_eq!(preview_height(&entries,&geometry,&global),Some(79));
+    }
+    #[test]
+    fn world_record_import_and_live_height(){
+        assert_eq!(legacy_kind("Components/LiveSplit.WorldRecord.dll").0,"worldRecord");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default(),title:None};
+        let mut entries=vec![LayoutComponent::new("worldRecord")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(44));
+        entries[0].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(48));
+        let global=json!({"textFontSize":12,"timesFontSize":30}).as_object().unwrap().clone();
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(48));
     }
     #[test]
     fn total_playtime_import_and_live_height(){
