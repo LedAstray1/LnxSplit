@@ -34,7 +34,7 @@ Open Splits / Save Splits используют нативные диалоги �
 
 Edit Splits открывает отдельный редактор GTK3, использующий Run Editor livesplit-core. Можно создать маршрут с пустого таймера, редактировать названия и времена, добавлять, удалять и перемещать сегменты, назначать иконки и управлять сравнениями. Изменения применяются только по OK; Cancel оставляет исходный ран неизменным. Для записи на диск используйте Save Splits.
 
-**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Run Prediction, Sum of Best, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
+**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Run Prediction, Sum of Best, Text, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
 
 Кнопка Layout открывает нативное окно Layout Settings с вкладкой Layout и отдельной вкладкой каждого компонента в порядке списка. Двойной щелчок по компоненту сразу открывает его вкладку. Не реализованные настройки пока представлены пустыми страницами. Слайдеры, флажки и списки обновляют предпросмотр сразу, а цвет и шрифт — после подтверждения системного диалога выбора. Настройки каждого экземпляра независимы, сохраняются в JSON; доступны фон, метод времени, формат, высота, цвет, градиенты, размеры десятичных цифр, а у Detailed Timer — второй таймер сегмента, сравнения, шрифты, иконка и название сплита. Данные времени сегментов, сравнений и семантического цвета основного таймера вычисляются через livesplit-core. Цвет Ahead/Behind меняется во время текущего сегмента в зависимости от основного сравнения, а не только при завершении сплита. В Detailed Timer используются короткие названия сравнений (PB, Best и др.) и компактно расположенные значения. Поддерживаемые скалярные параметры импортируются из исходного XML, оставшиеся сохраняются в оригинале. Глобальная вкладка Layout и другие компоненты будут реализованы позже.
 
@@ -266,6 +266,18 @@ width. Background, two-row display, independent text/time color overrides
 and accuracy are configurable; the default accuracy is seconds. Legacy
 Sum of Best settings are imported, and old layouts without settings receive
 the default configuration.
+
+### Text (Information)
+
+Text displays a single centered label by default. With both labels filled,
+it displays left and right text, either on one line or two rows. Each side
+inherits the Layout text font/color unless explicitly overridden. The
+component supports its own background and real-time preview.
+Custom Variable replaces the right text with the current value of the
+specified key in livesplit-core run metadata (including WASM auto splitter
+variables); the value remains empty until available. Legacy Text components
+are imported with their supported text, background, color and variable fields;
+original XML, including WinForms-serialized font information, is preserved.
 
 ### Global Layout settings
 

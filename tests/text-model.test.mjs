@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {textSettings,textSchema,textComponent,textHeight,textFont,legacyTextFromValues} from "../ui/text-model.js";
+import {normalizeLayout,COMPONENT_GROUPS} from "../ui/layout-model.js";
+import {createLayoutEditSession,layoutSettingsTabs} from "../ui/layout-edit-session.js";
+import {fieldEnabled,fieldVisible} from "../ui/timer-model.js";
+import {PreviewEngine} from "../ui/preview-engine.js";
+test("Text defaults to one centered label and supports either side or both",()=>{
+ const d=textSettings();
+ assert.deepEqual(textComponent({},d),{left:"Text",right:"",split:false,showLeft:true,showRight:false});
+ assert.equal(textHeight(d),28);
+ assert.deepEqual(textComponent({},textSettings({leftText:"",rightText:"Only right"})),{left:"",right:"Only right",split:false,showLeft:false,showRight:true});
+ assert.equal(textComponent({},textSettings({leftText:"Game",rightText:"Category"})).split,true);
+ assert.equal(textHeight(textSettings({twoRows:true})),48);
+});
+test("custom variable live value and missing key do not affect the configured left label",()=>{
+ const engine=new PreviewEngine();engine.newRun("Game","Category",["Finish"]);
+ const c=textSettings({leftText:"Collectibles",rightText:"Static",customVariable:true,variableName:"count"});
+ assert.deepEqual(textComponent(engine.state(),c),{left:"Collectibles",right:"",split:true,showLeft:true,showRight:true});
+ engine.customVariables.count="5/10";assert.equal(textComponent(engine.state(),c).right,"5/10");
+ engine.customVariables.count="6/10";assert.equal(textComponent(engine.state(),c).right,"6/10");
+ assert.equal(textComponent(engine.state(),{...c,customVariable:false}).right,"Static");
+ assert.equal(textComponent({customVariables:{}},{...c,variableName:"constructor"}).right,"");
+ engine.newRun("New","Category",["Finish"]);assert.equal(textComponent(engine.state(),c).right,"");
+});
+test("independent settings and font overrides preserve inheritance and sizing",()=>{
+ const layout={textFont:"Serif Bold 12",textFontSize:18,text:"#abcdef"};
+ const fields=textSchema(layout).flatMap(g=>g.fields),by=k=>fields.find(f=>f.key===k);
+ const c=textSettings({leftOverrideFont:true,leftFont:"Sans Italic 24",rightOverrideColor:true,rightColor:"#123456"},layout);
+ assert.equal(textFont(c,"left",layout).size,32);
+ assert.equal(textFont(c,"left",layout).style,"italic");
+ assert.equal(textFont(c,"right",layout).family,"serif");
+ assert.equal(textFont(c,"right",layout).size,24);
+ assert.equal(textHeight(c,layout),44);assert.equal(textHeight({...c,twoRows:true},layout),70);
+ assert.equal(fieldEnabled(by("leftFont"),c),true);assert.equal(fieldEnabled(by("rightFont"),c),false);
+ assert.equal(fieldEnabled(by("leftColor"),c),false);assert.equal(fieldEnabled(by("rightColor"),c),true);
+ assert.equal(fieldVisible(by("rightText"),c),true);assert.equal(fieldVisible(by("variableName"),c),false);
+ assert.equal(fieldVisible(by("rightText"),{...c,customVariable:true}),false);
+ assert.equal(fieldVisible(by("variableName"),{...c,customVariable:true}),true);
+ assert.equal(textSettings({},layout).leftFont,"Serif Bold 18");
+});
+test("Text is repeatable, imports legacy values and supports transactional edits",()=>{
+ const imported=legacyTextFromValues({Text1:"Score",Text2:"",CustomVariable:"True",CustomVariableName:"score",Display2Rows:"True",BackgroundGradient:"Vertical",BackgroundColor:"FF112233",OverrideText1Color:"True",Text1Color:"FFAAAAAA",OverrideFont2:"True",Font2:"Sans 20"});
+ assert.deepEqual(imported,{backgroundMode:"vertical",backgroundColor:"#112233FF",twoRows:true,leftText:"Score",rightText:"",customVariable:true,variableName:"score",leftOverrideColor:true,leftColor:"#AAAAAAFF",rightOverrideFont:true,rightFont:"Sans 20"});
+ const l=normalizeLayout({components:[{kind:"unsupported",legacyPath:"Components\\LiveSplit.Text.dll"},{kind:"text",settings:imported}]});
+ assert.equal(l.components[0].kind,"text");assert.equal(l.components[0].settings.leftText,"Text");
+ assert.equal(l.components[1].settings.variableName,"score");
+ assert.equal(layoutSettingsTabs(l.components)[1].label,"Text");
+ assert.ok(COMPONENT_GROUPS.find(([n])=>n==="Information")[1].includes("text"));
+ assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(l))),l);
+ let displayed;const edit=createLayoutEditSession(l,(layout,persist)=>{displayed={layout,persist};});
+ edit.preview([{kind:"text",settings:{leftText:"New text"}}]);
+ assert.equal(displayed.layout.components[0].settings.leftText,"New text");assert.equal(displayed.persist,false);
+ edit.finish();assert.equal(displayed.layout,l);
+});

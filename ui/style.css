@@ -146,3 +146,12 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 
 /* Keep the label width independent of its short/full wording. */
 .lc-sum:not(.two-rows) .lc-sum-label{flex:1 1 0}
+
+/* Text uses independent font/color overrides but shares the layout's effects. */
+.lc-text[data-component=text]{height:28px;flex-shrink:0;display:flex;align-items:center;justify-content:center;gap:10px;padding:4px 11px;overflow:hidden;line-height:1.1}
+.lc-text>span{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lc-text.split-text{justify-content:space-between}
+.lc-text.split-text .lc-text-right{text-align:right}
+.lc-text.two-rows{flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+.lc-text.two-rows:not(.split-text)>span{text-align:center}
+#timer-window:is(.drop-shadows,.text-outlines) .lc-text>span{filter:var(--text-filters,none)}

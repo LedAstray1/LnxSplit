@@ -20,6 +20,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("delta", "Delta"),
     ("possibleTimeSave", "Possible Time Save"),
     ("runPrediction", "Run Prediction"),
+    ("text", "Text"),
     ("separator", "Separator"),
     ("blank", "Blank Space"),
 ];
@@ -85,7 +86,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.delta.dll" => ("delta", None),
         "livesplit.possibletimesave.dll" => ("possibleTimeSave", None),
         "livesplit.runprediction.dll" => ("runPrediction", None),
-        "livesplit.text.dll" => ("unsupported", Some("Text")),
+        "livesplit.text.dll" => ("text", None),
         "livesplit.totalplaytime.dll" => ("unsupported", Some("Total Playtime")),
         "pbchance.dll" => ("unsupported", Some("PB Chance")),
         _ => ("unsupported", None),
@@ -260,7 +261,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"text"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -275,6 +276,14 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 total*row+header+separator
             },
             "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"=>metric_height(b("twoRows",false),global,false),
+            "text"=>{
+                let inherited=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
+                let font=|side:&str|if b(&format!("{}OverrideFont",side),false){
+                    s.get(&format!("{}Font",side)).and_then(Value::as_str).and_then(|f|f.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok()).filter(|n|n.is_finite()).unwrap_or(12.0).mul_add(4.0/3.0,0.0).clamp(8.0,96.0)
+                }else{inherited};
+                let l=font("left");let r=font("right");
+                if b("twoRows",false){((l+r)*1.1+8.0).ceil().max(48.0) as i32}else{(l.max(r)*1.1+8.0).ceil().max(28.0) as i32}
+            },
             "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
@@ -378,7 +387,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","title"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","text","title"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -617,6 +626,15 @@ mod tests {
         entries[1].set_settings(json!({"twoRows":true,"comparison":"Balanced PB"}).as_object().unwrap().clone());
         assert_eq!(entries[1].label("Personal Best"),"Current Pace (Balanced PB)");
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
+    }
+    #[test]
+    fn text_import_and_font_height(){
+        assert_eq!(legacy_kind("Components/LiveSplit.Text.dll").0,"text");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("text")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
+        entries[1].set_settings(json!({"twoRows":true,"leftOverrideFont":true,"leftFont":"Sans Bold 24"}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+61));
     }
     #[test]
     fn sum_of_best_import_and_live_height() {

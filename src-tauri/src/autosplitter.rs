@@ -315,6 +315,15 @@ mod tests{
         assert_eq!(adapter.segment_splitted(1),Some(true));
         assert_eq!(adapter.segment_splitted(2),None);
     }
+    #[test]fn variables_reach_the_timer_view(){
+        let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,path:None,shortcuts:Vec::new()}));
+        let mut adapter=Adapter{engine:engine.clone(),game:"Example".into(),enabled:Arc::new(AtomicBool::new(true))};
+        adapter.set_variable("count","3");
+        assert_eq!(crate::view(&engine.lock().unwrap()).custom_variables.get("count").map(String::as_str),Some("3"));
+        adapter.set_variable("count","4");
+        assert_eq!(crate::view(&engine.lock().unwrap()).custom_variables.get("count").map(String::as_str),Some("4"));
+    }
     #[test]fn filenames_and_website(){
         assert_eq!(extension("https://github.com/a/b/releases/download/latest/test.WASM?download=1"),"wasm");
         assert!(safe_filename("script.wasm"));assert!(safe_filename("script-aabbcc.wasm"));assert!(!safe_filename("../script.wasm"));

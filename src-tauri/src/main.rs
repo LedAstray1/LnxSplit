@@ -70,6 +70,7 @@ struct View {
     comparison: String,
     comparisons: Vec<String>,
     comparison_labels: std::collections::BTreeMap<String,String>,
+    custom_variables: std::collections::BTreeMap<String,String>,
     rows: Vec<Row>,
     path: Option<String>,
 }
@@ -127,6 +128,7 @@ fn view(engine: &Engine) -> View {
         comparison: comparison.into(),
         comparison_labels:names.iter().map(|name|(name.clone(),livesplit_core::comparison::shorten(name).to_owned())).collect(),
         comparisons: names.clone(),
+        custom_variables: run.metadata().custom_variables().into_iter().map(|(name, variable)|(name.to_string(),variable.value.clone())).collect(),
         rows: run.segments().iter().enumerate().map(|(i,s)| {
           let data=|method:TimingMethod| RowMethod {
             actual:seconds(s.split_time()[method]), best:seconds(s.best_segment_time()[method]),
