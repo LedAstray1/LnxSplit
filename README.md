@@ -28,13 +28,13 @@ npm run dev
 | Пропустить сплит | F11 |
 | Пауза / продолжить | F7 |
 
-В Settings можно попробовать включить глобальные клавиши на X11. Wayland пока использует только локальные клавиши; управление глобальными хоткеями через портал или композитор — будущая задача. Режим поверх окон зависит от композитора. Перемещение — левой кнопкой, размер — за края.
+В Settings можно попробовать включить глобальные клавиши на X11. Wayland пока использует только локальные клавиши; управление глобальными хоткеями через портал или композитор — будущая задача. На X11 Always on Top использует оконный API Tauri. Нативный Wayland не предоставляет универсальный способ запрашивать этот режим: в KDE можно включить Keep Above Others через меню окна или создать постоянное правило KWin. Если установлен XWayland, можно запустить приложение с `GDK_BACKEND=x11`. Перемещение — левой кнопкой, размер — за края.
 
 Open Splits / Save Splits используют нативные диалоги и parser/saver livesplit-core. Сброс сохраняет попытку в памяти; для записи на диск используйте Save Splits. Перед заменой рана или выходом сохраните файл вручную. Не используйте единственный экземпляр важных сплитов для тестирования этой версии.
 
 Edit Splits открывает отдельный редактор GTK3, использующий Run Editor livesplit-core. Можно создать маршрут с пустого таймера, редактировать названия и времена, добавлять, удалять и перемещать сегменты, назначать иконки и управлять сравнениями. Изменения применяются только по OK; Cancel оставляет исходный ран неизменным. Для записи на диск используйте Save Splits.
 
-**Edit Layout** открывает нативный GTK Layout Editor. Добавляйте компоненты через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Timer, Detailed Timer, Previous Segment, Sum of Best, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
+**Edit Layout** открывает нативный GTK Layout Editor. Добавляйте компоненты через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Previous Segment, Sum of Best, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
 
 Кнопка Layout открывает нативное окно Layout Settings с вкладкой Layout и отдельной вкладкой каждого компонента в порядке списка. Двойной щелчок по компоненту сразу открывает его вкладку. Не реализованные настройки пока представлены пустыми страницами. Слайдеры, флажки и списки обновляют предпросмотр сразу, а цвет и шрифт — после подтверждения системного диалога выбора. Настройки каждого экземпляра независимы, сохраняются в JSON; доступны фон, метод времени, формат, высота, цвет, градиенты, размеры десятичных цифр, а у Detailed Timer — второй таймер сегмента, сравнения, шрифты, иконка и название сплита. Данные времени сегментов, сравнений и семантического цвета основного таймера вычисляются через livesplit-core. Цвет Ahead/Behind меняется во время текущего сегмента в зависимости от основного сравнения, а не только при завершении сплита. В Detailed Timer используются короткие названия сравнений (PB, Best и др.) и компактно расположенные значения. Поддерживаемые скалярные параметры импортируются из исходного XML, оставшиеся сохраняются в оригинале. Глобальная вкладка Layout и другие компоненты будут реализованы позже.
 
@@ -192,6 +192,15 @@ one-/two-row arrangement, background fill and independent text/time colors are
 editable live in Layout Settings, with Cancel restoring the previous layout.
 Legacy Comparison Time DLL entries are recognized and common scalar settings
 are imported; original XML is preserved.
+
+### Current Comparison (Information)
+
+Add **Current Comparison** under Information in the Layout Editor. It shows
+the full name of the active comparison and automatically follows changes made
+through Compare Against. Both label and value inherit the Layout Text font;
+their colors can be overridden independently. Background fill and two-row
+mode are editable live. Legacy Current Comparison DLL entries are recognized
+on import, retaining the original XML alongside the translated common settings.
 
 ### Global Layout settings
 

@@ -105,6 +105,12 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty){position:relative;isolation:isolate;background:var(--layout-background,var(--base));font-family:var(--text-font-family);font-weight:var(--text-font-weight);font-style:var(--text-font-style);font-size:var(--text-font-size);color:var(--text)}
 #timer-window:not(.empty) :is(.lc-title,.lc-clock,.lc-metric,.lc-blank){background-color:transparent}
 #timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime]{background-color:transparent}
+.lc-current-comparison[data-component=currentComparison]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:transparent;line-height:1.1}
+.lc-current-comparison>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lc-current-comparison-label{flex-shrink:0;max-width:60%}
+.lc-current-comparison-value{text-align:right}
+.lc-current-comparison.two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+.lc-current-comparison.two-rows .lc-current-comparison-label{max-width:100%}
 #timer-window:not(.empty) :is(.lc-game,.lc-category,.split,.split-name,.section-heading,.metric,.lc-comparison-time-label){font-family:var(--text-font-family);font-style:var(--text-font-style);font-weight:var(--text-font-weight);font-size:var(--text-font-size)}
 #timer-window:not(.empty) .lc-game{font-weight:var(--text-font-weight);font-size:calc(var(--text-font-size)*1.12)}
 #timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
@@ -124,7 +130,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 
 /* Composite the outline strictly outside the glyph, then add the offset
    shadow behind the complete glyph. Gradient fills are never stroked over. */
-#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value){
+#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span){
   filter:var(--text-filters,none);
 }
 

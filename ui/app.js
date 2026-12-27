@@ -1,4 +1,5 @@
 import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {currentComparisonSchema,currentComparisonSettings,currentComparisonHeight,currentComparison} from "./current-comparison-model.js";
 import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,comparisonTime} from "./comparison-time-model.js";
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon} from "./subsplits-model.js";
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
@@ -14,7 +15,7 @@ const win=native?window.__TAURI__.window.getCurrentWindow():null;
 const preview=native?null:new PreviewEngine();
 let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},noticeTimer,nativeEditorOpen=false;
 let mounted=[],mountKey="",layoutSessionId=0;
-let ignoredMouse=false,mouseUnsupported=false,lastWindowAppearance="";
+let ignoredMouse=false,mouseUnsupported=false,lastWindowAppearance="",waylandTopNotice=false;
 let systemFontFamily="system-ui";
 try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
@@ -62,6 +63,13 @@ function applyVisibility(){
      el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
+   if(m.kind==="currentComparison"){
+     const c=m.settings=currentComparisonSettings(m.spec.settings,settings),el=m.el;
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=currentComparisonHeight(c,settings)+"px";
+     el.querySelector(".lc-current-comparison-label").style.color=c.overrideLabelColor?c.labelColor:"";
+     el.querySelector(".lc-current-comparison-value").style.color=c.overrideComparisonColor?c.comparisonColor:"";
+   }
    if(m.kind==="title")m.el.querySelector(".lc-attempts").hidden=!settings.attempts;
  });
 }
@@ -80,7 +88,13 @@ function syncWindowAppearance(){
  const key=JSON.stringify([settings.alwaysOnTop]);
  if(key!==lastWindowAppearance){
   lastWindowAppearance=key;
-  invoke("apply_layout_window",{global:{alwaysOnTop:settings.alwaysOnTop}}).catch(e=>{lastWindowAppearance="";notify(e);});
+  const enabled=settings.alwaysOnTop;
+  if(!enabled)waylandTopNotice=false;
+  invoke("apply_layout_window",{global:{alwaysOnTop:enabled}}).then(result=>{
+   if(enabled&&settings.alwaysOnTop&&result?.alwaysOnTopSupported===false&&!waylandTopNotice){
+     waylandTopNotice=true;notify("Wayland: use your window manager’s Keep Above rule, or launch with GDK_BACKEND=x11.");
+   }
+  }).catch(e=>{if(lastWindowAppearance===key)lastWindowAppearance="";notify(e);});
  }
  syncMouse();
 }
@@ -136,7 +150,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime");
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison");
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -403,6 +417,7 @@ function render(v){
    }
    else if(isSplitList(kind))renderSplits(m,v,rowKey);
    else if(kind==="comparisonTime"){const result=comparisonTime(v,m.settings);q(".lc-comparison-time-label").textContent=result.label;q(".lc-value").textContent=result.text;}
+   else if(kind==="currentComparison"){const result=currentComparison(v);q(".lc-current-comparison-label").textContent=result.label;q(".lc-current-comparison-value").textContent=result.text;}
    else if(kind==="previous"){q(".lc-value").textContent=delta(previous);q(".lc-value").style.color=deltaColor(previous,0,settings);}
    else if(kind==="sum")q(".lc-value").textContent=sum;
  }
@@ -525,9 +540,9 @@ function previewTimerSettings(draft,selected,live,outerGlobal){
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime").map(([c,i])=>[i,c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison").map(([c,i])=>[i,c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
  const update=()=>live(nestedComponents(),globalDraft);
@@ -594,7 +609,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();

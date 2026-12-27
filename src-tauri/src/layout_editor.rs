@@ -16,6 +16,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("previous", "Previous Segment"),
     ("sum", "Sum of Best"),
     ("comparisonTime", "Comparison Time"),
+    ("currentComparison", "Current Comparison"),
     ("separator", "Separator"),
     ("blank", "Blank Space"),
 ];
@@ -65,7 +66,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.blankspace.dll" => ("blank", None),
         "livesplit.graph.dll" => ("unsupported", Some("Graph")),
         "livesplit.detailedtimer.dll" => ("detailed", None),
-        "livesplit.currentcomparison.dll" => ("unsupported", Some("Current Comparison")),
+        "livesplit.currentcomparison.dll" => ("currentComparison", None),
         "livesplit.delta.dll" => ("unsupported", Some("Delta")),
         "livesplit.possibletimesave.dll" => ("unsupported", Some("Possible Time Save")),
         "livesplit.runprediction.dll" => ("unsupported", Some("Current Pace")),
@@ -168,20 +169,35 @@ pub(crate) type GlobalSettings = serde_json::Map<String,Value>;
 pub(crate) type Preview = Rc<dyn Fn(&[LayoutComponent],&GlobalSettings)>;
 #[derive(Clone,Serialize)]
 pub struct LayoutDraft { components:Vec<LayoutComponent>, global:GlobalSettings }
+// Query the actual GDK display rather than the user's session type: XWayland
+// windows can use the X11 keep-above hint even in a Wayland session.
+fn wayland_display()->bool{
+    gtk::gdk::Display::default().map(|display|display.type_().name().to_ascii_lowercase().contains("wayland")).unwrap_or(false)
+}
 fn apply_window_appearance(parent:&gtk::ApplicationWindow,global:&GlobalSettings){
-    // The transparent WebView composites the timer at its saved opacity.
-    // GTK must not independently fade the outer window or its modal editors.
-    parent.set_keep_above(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));
+    // The transparent WebView composites opacity itself. During the modal
+    // GTK editor, apply the keep-above hint directly on the GTK thread.
+    if !wayland_display(){parent.set_keep_above(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));}
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct WindowAppearance{
+    always_on_top_supported:bool,
 }
 #[tauri::command]
-pub async fn apply_layout_window(app:AppHandle,global:GlobalSettings)->Result<(),String>{
-    let handle=app.clone();
-    app.run_on_main_thread(move||{
-        if let Some(window)=handle.get_webview_window("main"){
-            if let Ok(parent)=window.gtk_window(){apply_window_appearance(&parent,&global);}
-        }
-        crate::native_ui::native_menu_top(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));
-    }).map_err(|e|e.to_string())
+pub async fn apply_layout_window(app:AppHandle,global:GlobalSettings)->Result<WindowAppearance,String>{
+    let enabled=global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false);
+    let (send,receive)=futures_channel::oneshot::channel();
+    app.run_on_main_thread(move||{let _=send.send(wayland_display());}).map_err(|e|e.to_string())?;
+    let wayland=receive.await.map_err(|_|"Unable to determine window backend".to_owned())?;
+    if !wayland{
+        let window=app.get_webview_window("main").ok_or("Timer window not found")?;
+        // Tauri's own window API updates the runtime as well as the native hint.
+        window.set_always_on_top(enabled).map_err(|e|e.to_string())?;
+    }
+    // Keep the user's saved preference even when the compositor cannot honor it.
+    crate::native_ui::native_menu_top(enabled);
+    Ok(WindowAppearance{always_on_top_supported:!wayland})
 }
 
 #[tauri::command]
@@ -211,12 +227,12 @@ pub struct PreviewGeometry {
     screen_height: i32,
     heights: std::collections::HashMap<String,i32>,
 }
-fn metric_height(two_rows:bool,global:&GlobalSettings)->i32{
+fn metric_height(two_rows:bool,global:&GlobalSettings,text_only:bool)->i32{
     let size=|key:&str|global.get(key).and_then(Value::as_str).and_then(|f|f.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok()).filter(|n|n.is_finite()).map(|n|(n*4.0/3.0).clamp(8.0,40.0)).unwrap_or(16.0);
     let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
     let system_size=|key:&str|global.get(key).and_then(Value::as_f64).unwrap_or(12.0).clamp(6.0,30.0)*4.0/3.0;
     let text=if system{system_size("textSystemSize")}else{size("textFont")};
-    let time=if system{system_size("timesSystemSize")}else{size("timesFont")};
+    let time=if text_only{text}else if system{system_size("timesSystemSize")}else{size("timesFont")};
     if two_rows{((text+time)*1.1+8.0).ceil().max(48.0) as i32}else{(text.max(time)*1.1+8.0).ceil().max(28.0) as i32}
 }
 fn timer_font_scale(global:&GlobalSettings)->f64{
@@ -227,7 +243,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -241,7 +257,8 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"=>metric_height(b("twoRows",false),global),
+            "comparisonTime"=>metric_height(b("twoRows",false),global,false),
+            "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
             other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"previous"|"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
@@ -344,7 +361,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","previous","sum","title"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","previous","sum","title"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -529,6 +546,16 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+28));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
         assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+48));
+    }
+    #[test]
+    fn current_comparison_import_and_height() {
+        assert_eq!(legacy_kind("Components/LiveSplit.CurrentComparison.dll").0,"currentComparison");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("currentComparison")];
+        let global=json!({"useSystemFonts":true,"textSystemSize":24,"timesSystemSize":30}).as_object().unwrap().clone();
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(72+44));
+        entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&global),Some(72+79));
     }
     #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {
