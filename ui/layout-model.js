@@ -1,4 +1,5 @@
 import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
+import {runPredictionSettings,legacyRunPredictionSettings,predictionLabel} from "./run-prediction-model.js";
 import {previousSegmentSettings,legacyPreviousSegmentSettings} from "./previous-segment-model.js";
 import {possibleTimeSaveSettings,legacyPossibleTimeSaveSettings} from "./possible-time-save-model.js";
 import {deltaSettings,legacyDeltaSettings} from "./delta-model.js";
@@ -11,20 +12,21 @@ import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
   ["title","Title"],["splits","Splits"],["subsplits","Subsplits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
-  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["delta","Delta"],["possibleTimeSave","Possible Time Save"],["separator","Separator"],["blank","Blank Space"],
+  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["currentComparison","Current Comparison"],["delta","Delta"],["possibleTimeSave","Possible Time Save"],["runPrediction","Run Prediction"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
 const defaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
  ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
- ["Information",["comparisonTime","currentComparison","delta","possibleTimeSave","previous","sum","title"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
+ ["Information",["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","title"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
 ];
 export const DEFAULTS=Object.freeze({
   ...GLOBAL_DEFAULTS,row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:GLOBAL_DEFAULTS.text,
   timerSize:62,rowSize:32,attempts:false,
 });
-export function componentLabel(c){return known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
+export function componentLabel(c,currentComparison="Personal Best"){return c.kind==="runPrediction"?predictionLabel(c.settings?.comparison,currentComparison):known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
+export function componentMenuLabel(kind){return known.get(kind)??kind;}
 export function supported(c){return known.has(c.kind);}
 export function defaultComponents(){return defaultOrder.map(kind=>({kind}));}
 export function normalizeLayout(s={}){
@@ -62,6 +64,8 @@ export function normalizeLayout(s={}){
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.currentcomparison.dll")c={...c,kind:"currentComparison"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.delta.dll")c={...c,kind:"delta"};
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.possibletimesave.dll")c={...c,kind:"possibleTimeSave"};
+    if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.runprediction.dll")c={...c,kind:"runPrediction"};
+    if(c.kind==="runPrediction")return {...c,settings:runPredictionSettings({...legacyRunPredictionSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="previous")return {...c,settings:previousSegmentSettings({...legacyPreviousSegmentSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="possibleTimeSave")return {...c,settings:possibleTimeSaveSettings({...legacyPossibleTimeSaveSettings(c.legacyXml),...c.settings},out)};
     if(c.kind==="delta")return {...c,settings:deltaSettings({...legacyDeltaSettings(c.legacyXml),...c.settings},out)};
@@ -88,7 +92,7 @@ export function moveComponent(list,index,to){
 }
 const dlls=new Map([
  ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","subsplits"],
- ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],["livesplit.delta.dll","delta"],["livesplit.possibletimesave.dll","possibleTimeSave"],
+ ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],["livesplit.currentcomparison.dll","currentComparison"],["livesplit.delta.dll","delta"],["livesplit.possibletimesave.dll","possibleTimeSave"],["livesplit.runprediction.dll","runPrediction"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);
 // Browser-only importer, matching the native importer. The original XML,

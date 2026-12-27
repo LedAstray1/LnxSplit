@@ -19,6 +19,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("currentComparison", "Current Comparison"),
     ("delta", "Delta"),
     ("possibleTimeSave", "Possible Time Save"),
+    ("runPrediction", "Run Prediction"),
     ("separator", "Separator"),
     ("blank", "Blank Space"),
 ];
@@ -45,7 +46,19 @@ impl LayoutComponent {
     pub(crate) fn kind(&self)->&str{&self.kind}
     pub(crate) fn settings(&self)->serde_json::Map<String,Value>{self.extra.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()}
     pub(crate) fn set_settings(&mut self,values:serde_json::Map<String,Value>){self.extra.insert("settings".into(),Value::Object(values));}
-    pub(crate) fn label(&self) -> String {
+    pub(crate) fn label(&self,current_comparison:&str) -> String {
+        if self.kind=="runPrediction"{
+            let settings=self.settings();
+            let choice=settings.get("comparison").and_then(Value::as_str).unwrap_or("current");
+            let comparison=if choice.is_empty()||choice=="current"{if current_comparison.is_empty(){"Personal Best"}else{current_comparison}}else{choice};
+            return match comparison{
+                "Personal Best"=>"Current Pace".into(),
+                "Best Segments"=>"Best Possible Time".into(),
+                "Average Segments"=>"Predicted Time".into(),
+                "Worst Segments"=>"Worst Possible Time".into(),
+                other=>format!("Current Pace ({})",other),
+            };
+        }
         if let Some((_, name)) = AVAILABLE.iter().find(|&&(kind, _)| kind == self.kind.as_str()) {
             name.to_string()
         } else {
@@ -71,7 +84,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.currentcomparison.dll" => ("currentComparison", None),
         "livesplit.delta.dll" => ("delta", None),
         "livesplit.possibletimesave.dll" => ("possibleTimeSave", None),
-        "livesplit.runprediction.dll" => ("unsupported", Some("Current Pace")),
+        "livesplit.runprediction.dll" => ("runPrediction", None),
         "livesplit.text.dll" => ("unsupported", Some("Text")),
         "livesplit.totalplaytime.dll" => ("unsupported", Some("Total Playtime")),
         "pbchance.dll" => ("unsupported", Some("PB Chance")),
@@ -129,9 +142,9 @@ fn select(tree: &gtk::TreeView, index: i32) {
     tree.selection().select_path(&path);
     tree.scroll_to_cell(Some(&path), None::<&gtk::TreeViewColumn>, false, 0.0, 0.0);
 }
-fn append(store: &gtk::ListStore, at: i32, component: &LayoutComponent) {
+fn append(store: &gtk::ListStore, at: i32, component: &LayoutComponent,current_comparison:&str) {
     let iter = store.insert(at);
-    store.set_value(&iter, 0, &component.label().to_value());
+    store.set_value(&iter, 0, &component.label(current_comparison).to_value());
     store.set_value(&iter, 1, &serde_json::to_string(component).unwrap_or_default().to_value());
 }
 fn read_store(store: &gtk::ListStore) -> Result<Vec<LayoutComponent>, String> {
@@ -247,7 +260,7 @@ fn timer_font_scale(global:&GlobalSettings)->f64{
 }
 fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"timer"|"detailed"));
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"|"currentComparison"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"timer"|"detailed"));
     if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
@@ -261,7 +274,7 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&G
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"=>metric_height(b("twoRows",false),global,false),
+            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"=>metric_height(b("twoRows",false),global,false),
             "currentComparison"=>metric_height(b("twoRows",false),global,true),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
@@ -291,7 +304,7 @@ fn make_preview(app:AppHandle,session:u32,parent:&gtk::ApplicationWindow,origina
     })
 }
 
-fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, preview:Preview, send: futures_channel::oneshot::Sender<Option<LayoutDraft>>) {
+fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, current_comparison:String, preview:Preview, send: futures_channel::oneshot::Sender<Option<LayoutDraft>>) {
     let dialog = gtk::Dialog::builder().title("Layout Editor").transient_for(parent).modal(true)
         .destroy_with_parent(true).default_width(550).default_height(350).resizable(true).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -315,7 +328,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     for button in [&remove, &up, &down] { tools.pack_start(button, false, false, 0); }
 
     let store = gtk::ListStore::new(&[String::static_type(), String::static_type()]);
-    for (i, component) in entries.iter().enumerate() { append(&store, i as i32, component); }
+    for (i, component) in entries.iter().enumerate() { append(&store, i as i32, component,&current_comparison); }
     let tree = gtk::TreeView::with_model(&store);
     tree.set_headers_visible(false);
     tree.set_enable_search(false);
@@ -365,7 +378,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","sum","title"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","currentComparison","delta","possibleTimeSave","previous","runPrediction","sum","title"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -374,11 +387,11 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
         for &kind in kinds {
             let name=AVAILABLE.iter().find(|&&(k,_)|k==kind).map(|&(_,n)|n).unwrap_or(kind);
             let item=gtk::MenuItem::with_label(name);
-            let t=tree.clone();let s=store.clone();
+            let t=tree.clone();let s=store.clone();let current=current_comparison.clone();
             item.connect_activate(move |_| {
                 if s.iter_n_children(None)>=MAX_COMPONENTS as i32{return;}
                 let i=s.iter_n_children(None);
-                append(&s,i,&LayoutComponent::new(kind));select(&t,i);
+                append(&s,i,&LayoutComponent::new(kind),&current);select(&t,i);
             });
             sub.append(&item);
         }
@@ -432,17 +445,18 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     size.set_sensitive(false); horizontal.set_sensitive(false);
     let schemas=Rc::new(schemas);
     let edit:Rc<dyn Fn(Option<usize>)>={
-        let d=dialog.downgrade();let s=store.clone();let schemas=schemas.clone();let p=preview.clone();let suspended=suspended.clone();let global=global.clone();
+        let d=dialog.downgrade();let s=store.clone();let schemas=schemas.clone();let p=preview.clone();let suspended=suspended.clone();let global=global.clone();let current=current_comparison.clone();
         Rc::new(move|index|{
             let Some(d)=d.upgrade()else{return;};
             let Ok(mut entries)=read_store(&s)else{return;};
             suspended.set(true);
             p(&entries,&global.borrow());
             let mut local_global=global.borrow().clone();
-            if crate::timer_settings::edit(&d,&mut entries,&mut local_global,&schemas,index,p.clone()){
+            if crate::timer_settings::edit(&d,&mut entries,&mut local_global,&schemas,index,p.clone(),&current){
                 *global.borrow_mut()=local_global;
                 for (i,c) in entries.iter().enumerate(){if let Some(iter)=s.iter_nth_child(None,i as i32){
                     s.set_value(&iter,1,&serde_json::to_string(c).unwrap_or_default().to_value());
+                    s.set_value(&iter,0,&c.label(&current).to_value());
                 }}
             }
             suspended.set(false);
@@ -496,7 +510,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, g
     tree.grab_focus();
 }
 #[tauri::command]
-pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, session:u32, geometry:Option<PreviewGeometry>) -> Result<Option<LayoutDraft>, String> {
+pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, session:u32, geometry:Option<PreviewGeometry>,current_comparison:Option<String>) -> Result<Option<LayoutDraft>, String> {
     if components.is_empty() || components.len() > MAX_COMPONENTS { return Err("Choose between 1 and 128 layout components.".into()); }
     let (send, receive) = futures_channel::oneshot::channel();
     let handle = app.clone();
@@ -505,7 +519,7 @@ pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>
         let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
         if !crate::native_ui::begin_modal_editor() { let _ = send.send(None); return; }
         let preview=make_preview(handle.clone(),session,&parent,&components,&global,geometry.unwrap_or_default());
-        make_editor(&parent, components, global, schemas, preview, send);
+        make_editor(&parent, components, global, schemas, current_comparison.unwrap_or_else(||"Personal Best".into()),preview, send);
     }).map_err(|e| e.to_string())?;
     receive.await.map_err(|_| "Layout Editor closed unexpectedly.".into())
 }
@@ -588,6 +602,21 @@ mod tests {
         assert_eq!(preview_height(&entries,&geometry,&global),Some(96+44));
         entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
         assert_eq!(preview_height(&entries,&geometry,&global),Some(96+79));
+    }
+    #[test]
+    fn run_prediction_import_dynamic_name_and_height() {
+        assert_eq!(legacy_kind("Components/LiveSplit.RunPrediction.dll").0,"runPrediction");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("runPrediction")];
+        assert_eq!(entries[1].label("Personal Best"),"Current Pace");
+        assert_eq!(entries[1].label("Best Segments"),"Best Possible Time");
+        assert_eq!(entries[1].label("Average Segments"),"Predicted Time");
+        assert_eq!(entries[1].label("Worst Segments"),"Worst Possible Time");
+        assert_eq!(entries[1].label("Median Segments"),"Current Pace (Median Segments)");
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(100));
+        entries[1].set_settings(json!({"twoRows":true,"comparison":"Balanced PB"}).as_object().unwrap().clone());
+        assert_eq!(entries[1].label("Personal Best"),"Current Pace (Balanced PB)");
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(120));
     }
     #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {

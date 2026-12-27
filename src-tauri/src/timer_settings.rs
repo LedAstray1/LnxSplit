@@ -308,7 +308,7 @@ fn placeholder()->gtk::Box {
     body
 }
 
-pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutComponent], global:&mut GlobalSettings, schemas:&Schemas, selected:Option<usize>, preview:Preview)->bool{
+pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutComponent], global:&mut GlobalSettings, schemas:&Schemas, selected:Option<usize>, preview:Preview,current_comparison:&str)->bool{
     let dialog=gtk::Dialog::builder().title("Layout Settings").transient_for(parent).modal(true)
         .destroy_with_parent(true).default_width(570).default_height(720).resizable(true).build();
     dialog.add_button("Cancel",gtk::ResponseType::Cancel);
@@ -335,17 +335,18 @@ pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutCompo
     }else{tabs.append_page(&placeholder(),Some(&gtk::Label::new(Some("Layout"))));}
     let mut pages=Vec::new();let mut initial=0;
     for (index,entry) in entries.iter().enumerate(){
-        let name=gtk::Label::new(Some(&entry.label()));
+        let name=gtk::Label::new(Some(&entry.label(current_comparison)));
         let tab=if let Some(groups)=schemas.get(entry.kind()){
             let values=entry.settings();
             let changed:Changed={
-                let draft=draft.clone();let p=preview.clone();let g=global_draft.clone();
+                let draft=draft.clone();let p=preview.clone();let g=global_draft.clone();let name=name.downgrade();let current=current_comparison.to_owned();
                 Rc::new(move|key,value|{
                     let mut draft=draft.borrow_mut();
                     let mut settings=draft[index].settings();
                     if settings.get(&key)==Some(&value){return;}
                     settings.insert(key,value);
                     draft[index].set_settings(settings);
+                    if let Some(name)=name.upgrade(){name.set_text(&draft[index].label(&current));}
                     p(&draft,&g.borrow());
                 })
             };

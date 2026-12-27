@@ -97,10 +97,10 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .inline-background-row>[hidden]{display:none!important}
 
 /* Comparison Time: fixed component height keeps native geometry in sync with the preview. */
-.lc-previous-segment[data-component=previous],.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
-.lc-previous-segment .lc-previous-segment-label,.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.lc-previous-segment .lc-value,.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
-.lc-previous-segment.two-rows,.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+.lc-run-prediction[data-component=runPrediction],.lc-previous-segment[data-component=previous],.lc-possible-time-save[data-component=possibleTimeSave],.lc-delta[data-component=delta],.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
+.lc-run-prediction .lc-run-prediction-label,.lc-previous-segment .lc-previous-segment-label,.lc-possible-time-save .lc-possible-time-save-label,.lc-delta .lc-delta-label,.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lc-run-prediction .lc-value,.lc-previous-segment .lc-value,.lc-possible-time-save .lc-value,.lc-delta .lc-value,.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
+.lc-run-prediction.two-rows,.lc-previous-segment.two-rows,.lc-possible-time-save.two-rows,.lc-delta.two-rows,.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
 
 /* Global layout appearance applies only to the timer, never GTK dialogs. */
 #timer-window:not(.empty){position:relative;isolation:isolate;background:var(--layout-background,var(--base));font-family:var(--text-font-family);font-weight:var(--text-font-weight);font-style:var(--text-font-style);font-size:var(--text-font-size);color:var(--text)}
@@ -116,8 +116,8 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty) .lc-game{font-weight:var(--text-font-weight);font-size:calc(var(--text-font-size)*1.12)}
 #timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-clock{font-family:var(--timer-font-family);font-style:var(--timer-font-style);font-weight:var(--timer-font-weight)}
-#timer-window:not(.empty) :is(.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
-#timer-window:not(.empty) :is(.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
+#timer-window:not(.empty) :is(.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
+#timer-window:not(.empty) :is(.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{font-size:var(--text-font-size)}
 #timer-window:not(.empty) .lc-separator{background:var(--separators)}
 #timer-window:not(.empty) .split.thin-separator{border-bottom-color:var(--thinSeparators)}
@@ -131,7 +131,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 
 /* Composite the outline strictly outside the glyph, then add the offset
    shadow behind the complete glyph. Gradient fills are never stroked over. */
-#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span,.lc-previous-segment>span){
+#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value,.lc-current-comparison>span,.lc-delta>span,.lc-possible-time-save>span,.lc-previous-segment>span,.lc-run-prediction>span){
   filter:var(--text-filters,none);
 }
 

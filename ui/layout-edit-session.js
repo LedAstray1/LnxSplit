@@ -32,6 +32,6 @@ export function createLayoutEditSession(original, display, session=0) {
 
 // The first tab contains global layout settings. Every instance in the
 // ordered component list receives its own tab, including unsupported entries.
-export function layoutSettingsTabs(components){
- return [{index:-1,label:"Layout"},...components.map((component,index)=>({index,label:componentLabel(component)}))];
+export function layoutSettingsTabs(components,currentComparison){
+ return [{index:-1,label:"Layout"},...components.map((component,index)=>({index,label:componentLabel(component,currentComparison)}))];
 }

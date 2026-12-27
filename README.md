@@ -34,7 +34,7 @@ Open Splits / Save Splits используют нативные диалоги �
 
 Edit Splits открывает отдельный редактор GTK3, использующий Run Editor livesplit-core. Можно создать маршрут с пустого таймера, редактировать названия и времена, добавлять, удалять и перемещать сегменты, назначать иконки и управлять сравнениями. Изменения применяются только по OK; Cancel оставляет исходный ран неизменным. Для записи на диск используйте Save Splits.
 
-**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Sum of Best, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
+**Edit Layout** открывает нативный GTK Layout Editor. Новые компоненты добавляются в конец списка через `+`, удаляйте через `−`, меняйте порядок стрелками либо перетаскиванием. Поддерживаются Title, Splits, Subsplits, Timer, Detailed Timer, Comparison Time, Current Comparison, Delta, Possible Time Save, Previous Segment, Run Prediction, Sum of Best, Separator и Blank Space, включая повторяющиеся компоненты. Меню `+` сгруппировано по категориям. Добавление, удаление, перестановка и настройки компонентов сразу отображаются в главном окне. OK применяет изменения и сохраняет лейаут; Cancel восстанавливает исходное состояние. Вложенный Layout Settings имеет отдельную отмену: Cancel возвращает черновик внешнего редактора. Set Size и Horizontal пока недоступны.
 
 Кнопка Layout открывает нативное окно Layout Settings с вкладкой Layout и отдельной вкладкой каждого компонента в порядке списка. Двойной щелчок по компоненту сразу открывает его вкладку. Не реализованные настройки пока представлены пустыми страницами. Слайдеры, флажки и списки обновляют предпросмотр сразу, а цвет и шрифт — после подтверждения системного диалога выбора. Настройки каждого экземпляра независимы, сохраняются в JSON; доступны фон, метод времени, формат, высота, цвет, градиенты, размеры десятичных цифр, а у Detailed Timer — второй таймер сегмента, сравнения, шрифты, иконка и название сплита. Данные времени сегментов, сравнений и семантического цвета основного таймера вычисляются через livesplit-core. Цвет Ahead/Behind меняется во время текущего сегмента в зависимости от основного сравнения, а не только при завершении сплита. В Detailed Timer используются короткие названия сравнений (PB, Best и др.) и компактно расположенные значения. Поддерживаемые скалярные параметры импортируются из исходного XML, оставшиеся сохраняются в оригинале. Глобальная вкладка Layout и другие компоненты будут реализованы позже.
 
@@ -242,6 +242,19 @@ split name until the attempt begins. The split name is displayed beside the
 main clock, using the same visible name as Subsplits (without its leading
 marker and section prefix). Each Timer Format row contains the separate
 whole-time format and fractional precision selectors.
+
+### Run Prediction (Information)
+
+Add Run Prediction under Information. Its displayed name follows its selected
+comparison: Current Pace against Personal Best, Best Possible Time against Best
+Segments, Predicted Time against Average Segments, Worst Possible Time against
+Worst Segments, and Current Pace (comparison name) for other comparisons.
+Current Comparison follows the active comparison. The projected finish uses
+the comparison's final time plus the latest measured delta and updates if the
+current split loses more time. Before starting it shows the comparison's final
+time, and after finishing it shows the actual final time. Missing times are
+not fabricated. Background, two-row display, independent label/time colors
+and accuracy are configurable. Legacy Run Prediction settings are imported.
 
 ### Global Layout settings
 

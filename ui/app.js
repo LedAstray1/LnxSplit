@@ -1,4 +1,5 @@
 import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {runPredictionSchema,runPredictionSettings,runPredictionHeight,runPrediction} from "./run-prediction-model.js";
 import {previousSegmentSchema,previousSegmentSettings,previousSegmentHeight,previousSegment} from "./previous-segment-model.js";
 import {possibleTimeSaveSchema,possibleTimeSaveSettings,possibleTimeSaveHeight,possibleTimeSave} from "./possible-time-save-model.js";
 import {deltaSchema,deltaSettings,deltaHeight,deltaComponent} from "./delta-model.js";
@@ -8,7 +9,7 @@ import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTim
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,formatTime,parseTime} from "./preview-engine.js";
 import {RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight} from "./window-model.js";
-import {COMPONENT_GROUPS,componentLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout} from "./layout-model.js";
+import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs} from "./layout-edit-session.js";
 const $=id=>document.getElementById(id);
@@ -64,6 +65,13 @@ function applyVisibility(){
      el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
      el.classList.toggle("two-rows",c.twoRows);el.style.height=comparisonTimeHeight(c,settings)+"px";
      el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
+     el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
+   }
+   if(m.kind==="runPrediction"){
+     const c=m.settings=runPredictionSettings(m.spec.settings,settings),el=m.el;
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=runPredictionHeight(c,settings)+"px";
+     el.querySelector(".lc-run-prediction-label").style.color=c.overrideTextColor?c.textColor:"";
      el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="previous"){
@@ -172,7 +180,7 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||isTimer(c.kind));
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction"||isTimer(c.kind));
  if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
@@ -441,6 +449,7 @@ function render(v){
    }
    else if(isSplitList(kind))renderSplits(m,v,rowKey);
    else if(kind==="comparisonTime"){const result=comparisonTime(v,m.settings);q(".lc-comparison-time-label").textContent=result.label;q(".lc-value").textContent=result.text;}
+   else if(kind==="runPrediction"){const result=runPrediction(v,m.settings);q(".lc-run-prediction-label").textContent=result.label;q(".lc-value").textContent=result.text;el.setAttribute("aria-label",result.label);}
    else if(kind==="possibleTimeSave"){const result=possibleTimeSave(v,m.settings);q(".lc-possible-time-save-label").textContent=result.label;q(".lc-value").textContent=result.text;}
    else if(kind==="delta"){const result=deltaComponent(v,m.settings);q(".lc-delta-label").textContent=result.label;const value=q(".lc-value");value.textContent=result.text;value.style.color=deltaColor(result.value,result.prior,settings);}
    else if(kind==="currentComparison"){const result=currentComparison(v);q(".lc-current-comparison-label").textContent=result.label;q(".lc-current-comparison-value").textContent=result.text;}
@@ -560,19 +569,19 @@ async function editRun(fresh){
 }
 async function openSplits(){if(native){await perform("open_splits");}else{$("file").click();}}
 $("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);preview.rows[i].gameBest=parseTime(n.querySelector("BestSegmentTime > GameTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
-function previewTimerSettings(draft,selected,live,outerGlobal){
+function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
  const panel=document.createElement("dialog");panel.className="timer-settings-preview";const form=document.createElement("form");form.method="dialog";
  const title=document.createElement("h2");title.textContent="Layout Settings";form.append(title);
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const schemaFor=kind=>kind==="runPrediction"?runPredictionSchema(view?.comparisons,settings):kind==="previous"?previousSegmentSchema(view?.comparisons,settings):kind==="possibleTimeSave"?possibleTimeSaveSchema(view?.comparisons,settings):kind==="delta"?deltaSchema(view?.comparisons,settings):kind==="currentComparison"?currentComparisonSchema(settings):kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
  const globalDraft={...outerGlobal};
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous").map(([c,i])=>[i,c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime"||c.kind==="currentComparison"||c.kind==="delta"||c.kind==="possibleTimeSave"||c.kind==="previous"||c.kind==="runPrediction").map(([c,i])=>[i,c.kind==="runPrediction"?runPredictionSettings(c.settings,settings):c.kind==="previous"?previousSegmentSettings(c.settings,settings):c.kind==="possibleTimeSave"?possibleTimeSaveSettings(c.settings,settings):c.kind==="delta"?deltaSettings(c.settings,settings):c.kind==="currentComparison"?currentComparisonSettings(c.settings,settings):c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
- const update=()=>live(nestedComponents(),globalDraft);
- const tabItems=layoutSettingsTabs(draft);
+ const update=()=>{const components=nestedComponents();live(components,globalDraft);for(const tab of tabs.children){const i=Number(tab.dataset.index);if(i>=0)tab.textContent=componentLabel(components[i],view?.comparison);}};
+ const tabItems=layoutSettingsTabs(draft,view?.comparison);
  for(const {index,label:name} of tabItems){
    const tab=document.createElement("button");tab.type="button";tab.textContent=name;tab.setAttribute("role","tab");tab.dataset.index=index;
    tab.onclick=()=>{active=index;draw();};tabs.append(tab);
@@ -622,7 +631,7 @@ function previewTimerSettings(draft,selected,live,outerGlobal){
  draw();
  const buttons=document.createElement("div");buttons.className="actions";
  for(const label of ["Cancel","OK"]){const b=document.createElement("button");b.type="submit";b.value=label;b.textContent=label;buttons.append(b);}
- form.append(buttons);panel.append(form);document.body.append(panel);panel.addEventListener("close",()=>{if(panel.returnValue==="OK"){for(const [i,v] of values)draft[i].settings=v;Object.assign(outerGlobal,globalDraft);}live(draft,outerGlobal);panel.remove();},{once:true});panel.showModal();
+ form.append(buttons);panel.append(form);document.body.append(panel);panel.addEventListener("close",()=>{if(panel.returnValue==="OK"){for(const [i,v] of values)draft[i].settings=v;Object.assign(outerGlobal,globalDraft);}live(draft,outerGlobal);panel.remove();onClose();},{once:true});panel.showModal();
 }
 async function editLayout(){
  if(native){
@@ -636,7 +645,7 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();
@@ -651,7 +660,7 @@ async function editLayout(){
  const toolbar=document.createElement("div");toolbar.className="layout-edit-tools";
  const list=document.createElement("div");list.className="layout-edit-list";list.setAttribute("role","listbox");
  function button(text,title,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.title=title;b.setAttribute("aria-label",title);b.onclick=fn;return b;}
- const picker=document.createElement("select");picker.hidden=true;picker.append(new Option("Add component…",""));for(const [group,kinds] of COMPONENT_GROUPS){const opt=document.createElement("optgroup");opt.label=group;for(const kind of kinds)opt.append(new Option(componentLabel({kind}),kind));picker.append(opt);}
+ const picker=document.createElement("select");picker.hidden=true;picker.append(new Option("Add component…",""));for(const [group,kinds] of COMPONENT_GROUPS){const opt=document.createElement("optgroup");opt.label=group;for(const kind of kinds)opt.append(new Option(componentMenuLabel(kind),kind));picker.append(opt);}
  const add=button("+","Add component",()=>{picker.hidden=!picker.hidden;if(!picker.hidden)picker.focus();});
  const remove=button("−","Remove component",()=>{if(draft.length>1){draft.splice(selected,1);selected=Math.min(selected,draft.length-1);draw();live(draft);}});
  const move=to=>{draft=moveComponent(draft,selected,to);selected=to;draw();live(draft);};
@@ -660,7 +669,7 @@ async function editLayout(){
  toolbar.append(add,picker,remove,up,down);grid.append(toolbar,list);
  function draw(){
    list.replaceChildren(...draft.map((c,i)=>{
-     const row=button(componentLabel(c),componentLabel(c),()=>{selected=i;for(const [j,child] of [...list.children].entries())child.setAttribute("aria-selected",String(j===i));remove.disabled=draft.length<=1;up.disabled=i<=0;down.disabled=i>=draft.length-1;});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;row.ondblclick=()=>previewTimerSettings(draft,i,live,outerGlobal);
+     const row=button(componentLabel(c,view?.comparison),componentLabel(c,view?.comparison),()=>{selected=i;for(const [j,child] of [...list.children].entries())child.setAttribute("aria-selected",String(j===i));remove.disabled=draft.length<=1;up.disabled=i<=0;down.disabled=i>=draft.length-1;});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;row.ondblclick=()=>previewTimerSettings(draft,i,live,outerGlobal,draw);
      row.ondragstart=e=>{dragged=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",String(i));};
      row.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect="move";};
      row.ondrop=e=>{e.preventDefault();if(dragged!==null){selected=dragged;move(i);dragged=null;}};
@@ -669,7 +678,7 @@ async function editLayout(){
    remove.disabled=draft.length<=1;up.disabled=selected<=0;down.disabled=selected>=draft.length-1;add.disabled=draft.length>=128;
  }
  const footer=document.createElement("div");footer.className="layout-edit-footer";
- for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>previewTimerSettings(draft,-1,live,outerGlobal));b.disabled=label!=="Layout";footer.append(b);}
+ for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>previewTimerSettings(draft,-1,live,outerGlobal,draw));b.disabled=label!=="Layout";footer.append(b);}
  for(const label of ["Horizontal","Vertical"]){const l=document.createElement("label"),r=input("radio",label);r.name="layout-direction";r.checked=label==="Vertical";r.disabled=label==="Horizontal";l.append(r,label);footer.append(l);}
  draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish({components:draft,global:outerGlobal});return true;});
  $("editor").addEventListener("close",()=>edit.finish(),{once:true});
