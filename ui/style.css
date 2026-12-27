@@ -1,5 +1,5 @@
-:root{color-scheme:dark;--base:#202020;--row:#2a2a2a;--alternate:#242424;--active:#4b4b4b;--text:#eee;--muted:#aaa;--ahead:#76d39a;--behind:#ed8888;--timer-size:62px;--row-size:32px;--font:system-ui,sans-serif}
-*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--base);color:var(--text);font:14px var(--font)}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:1px solid #aaa;outline-offset:2px}
+:root{color-scheme:dark;--base:#202020;--row:#2a2a2a;--alternate:#242424;--active:#4b4b4b;--text:#eee;--muted:#aaa;--ahead:#00cc36;--behind:#cc1200;--timer-size:62px;--row-size:32px;--font:system-ui,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;color:var(--text);font:14px var(--font)}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:1px solid #aaa;outline-offset:2px}
 #timer-window{height:100%;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;cursor:default;min-width:0}
 .lc-title{position:relative;text-align:center;padding:9px 32px 8px;background:var(--base);flex-shrink:0;overflow:hidden}
 .lc-game{font-size:17px;font-weight:650;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lc-category{color:var(--muted);font-size:12px;min-height:0;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lc-category:empty{display:none}.lc-attempts{position:absolute;right:8px;top:9px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -94,3 +94,42 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .inline-background-row>select{flex:0 1 154px;min-width:0;background:#1e1e1e;border:1px solid #555;padding:5px}
 .inline-background-row>input[type=color]{flex:0 0 30px;width:30px;height:26px;padding:2px;background:#1e1e1e;border:1px solid #555}
 .inline-background-row>[hidden]{display:none!important}
+
+/* Comparison Time: fixed component height keeps native geometry in sync with the preview. */
+.lc-comparison-time[data-component=comparisonTime]{height:28px;flex-shrink:0;align-items:center;padding:4px 11px;overflow:hidden;background:var(--base)}
+.lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.lc-comparison-time[data-component=comparisonTime] .lc-value{flex-shrink:0;text-align:right}
+.lc-comparison-time[data-component=comparisonTime].two-rows{height:48px;flex-direction:column;align-items:stretch;justify-content:center;gap:0}
+
+/* Global layout appearance applies only to the timer, never GTK dialogs. */
+#timer-window:not(.empty){position:relative;isolation:isolate;background:var(--layout-background,var(--base));font-family:var(--text-font-family);font-weight:var(--text-font-weight);font-style:var(--text-font-style);font-size:var(--text-font-size);color:var(--text)}
+#timer-window:not(.empty) :is(.lc-title,.lc-clock,.lc-metric,.lc-blank){background-color:transparent}
+#timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime]{background-color:transparent}
+#timer-window:not(.empty) :is(.lc-game,.lc-category,.split,.split-name,.section-heading,.metric,.lc-comparison-time-label){font-family:var(--text-font-family);font-style:var(--text-font-style);font-weight:var(--text-font-weight);font-size:var(--text-font-size)}
+#timer-window:not(.empty) .lc-game{font-weight:var(--text-font-weight);font-size:calc(var(--text-font-size)*1.12)}
+#timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
+#timer-window:not(.empty) .lc-clock{font-family:var(--timer-font-family);font-style:var(--timer-font-style);font-weight:var(--timer-font-weight)}
+#timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime]{line-height:1.1}
+#timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-value{font-size:var(--times-font-size)}
+#timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{font-size:var(--text-font-size)}
+#timer-window:not(.empty) .lc-separator{background:var(--separators)}
+#timer-window:not(.empty) .split.thin-separator{border-bottom-color:var(--thinSeparators)}
+#timer-window:not(.empty) :is(.lc-last-split,.split.last-separator,.split-section-header){border-color:var(--separators)}
+#timer-window.no-aa{-webkit-font-smoothing:none;font-smooth:never}
+
+.timer-settings-preview .settings-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.timer-settings-preview .settings-columns .field{display:flex;flex-direction:row;align-items:center;justify-content:space-between;min-width:0}
+.timer-settings-preview .settings-columns .field input[type=color]{flex:0 0 28px;width:28px}
+#timer-window:not(.empty) .section-timer{font-family:var(--timer-font-family);font-weight:var(--timer-font-weight);font-style:var(--timer-font-style)}
+
+/* Composite the outline strictly outside the glyph, then add the offset
+   shadow behind the complete glyph. Gradient fills are never stroked over. */
+#timer-window:is(.drop-shadows,.text-outlines) :is(.lc-game,.lc-category,.lc-attempts,.lc-clock-main,.lc-clock-fraction,.lc-detailed-name,.lc-comparison-label,.lc-comparison-time:not([data-component]),.split-name-text,.split-column,.lc-split-header>span,.section-heading>span,.section-total,.section-timer,.lc-metric>span,.lc-comparison-time-label,.lc-comparison-time[data-component]> .lc-value){
+  filter:var(--text-filters,none);
+}
+
+.layout-filter-definitions{position:absolute;width:0;height:0;pointer-events:none;overflow:hidden}
+#timer-window.empty .lc-clock{font-family:var(--timer-font-family,system-ui);font-weight:var(--timer-font-weight,700);font-style:var(--timer-font-style,normal)}
+#timer-window.empty .lc-clock-main{font-size:min(calc(44px * var(--clock-font-scale,1)),78vh,20vw)}
+#timer-window.empty .lc-clock-fraction{font-size:min(calc(29px * var(--clock-font-scale,1)),52vh,13vw)}
+.inline-background-row>input[type=number]{flex:0 0 65px;min-width:0;width:65px;background:#1e1e1e;border:1px solid #555;padding:5px}

@@ -1,3 +1,5 @@
+import {GLOBAL_DEFAULTS,globalLayoutSettings,legacyGlobalSettings,upgradePalette} from "./global-layout-model.js";
+import {comparisonTimeSettings,legacyComparisonTimeSettings} from "./comparison-time-model.js";
 import {normalizeSplits,legacySplitsSettings,isSplitList} from "./splits-model.js";
 import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Version 2 layouts: ordered, repeatable component records, plus visual settings.
@@ -5,30 +7,32 @@ import {isTimer,timerSettings,legacyTimerSettings} from "./timer-model.js";
 // Unknown records are preserved on import/save, never treated as executable code.
 export const COMPONENTS = Object.freeze([
   ["title","Title"],["splits","Splits"],["subsplits","Subsplits"],["timer","Timer"],["detailed","Detailed Timer"],["previous","Previous Segment"],
-  ["sum","Sum of Best"],["separator","Separator"],["blank","Blank Space"],
+  ["sum","Sum of Best"],["comparisonTime","Comparison Time"],["separator","Separator"],["blank","Blank Space"],
 ]);
 const known=new Map(COMPONENTS);
 const legacyOrder=["title","splits","timer","previous","sum"];
 const defaultOrder=["title","subsplits","timer"];
 export const COMPONENT_GROUPS=[
  ["Timer",["detailed","timer"]],["List",["splits","subsplits"]],
- ["Information",["title","previous","sum"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
+ ["Information",["comparisonTime","previous","sum","title"]],["Media",[]],["Control",[]],["Other",["separator","blank"]]
 ];
 export const DEFAULTS=Object.freeze({
-  base:"#202020",row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:"#eeeeee",
-  ahead:"#76d39a",behind:"#ed8888",timerSize:62,rowSize:32,attempts:false,alwaysOnTop:false,
+  ...GLOBAL_DEFAULTS,row:"#2a2a2a",alternate:"#242424",active:"#4b4b4b",text:GLOBAL_DEFAULTS.text,
+  timerSize:62,rowSize:32,attempts:false,
 });
 export function componentLabel(c){return known.get(c.kind)??`${c.name||c.kind} (not supported yet)`;}
 export function supported(c){return known.has(c.kind);}
 export function defaultComponents(){return defaultOrder.map(kind=>({kind}));}
 export function normalizeLayout(s={}){
-  const out={...DEFAULTS,version:2,direction:"vertical"};
+  s=upgradePalette(s);
+  const out={...DEFAULTS,version:2,direction:"vertical",styleVersion:2};
   for(const k of Object.keys(DEFAULTS)){
     const v=s?.[k];
     if(typeof DEFAULTS[k]==="boolean"&&typeof v==="boolean")out[k]=v;
     else if(typeof DEFAULTS[k]==="string"&&typeof v==="string"&&/^#[0-9a-f]{6}$/i.test(v))out[k]=v;
     else if(typeof DEFAULTS[k]==="number"&&Number.isFinite(v))out[k]=Math.min(k==="timerSize"?120:60,Math.max(k==="timerSize"?24:20,v));
   }
+  Object.assign(out,globalLayoutSettings({...legacyGlobalSettings(s?.legacy?.settingsXml),...s}));
   if(Array.isArray(s?.components)){
     const entries=s.components.slice(0,128).filter(c=>c&&typeof c==="object"&&!Array.isArray(c)&&typeof c.kind==="string"&&c.kind.length>0);
     out.components=entries.length?entries.map(c=>({...c})): [{kind:"timer"}];
@@ -40,12 +44,18 @@ export function normalizeLayout(s={}){
     if(!out.components.length)out.components=[{kind:"timer"}];
   }
   out.components=out.components.map(c=>{
+    // Old defaults used a solid fill equal to the window background. Migrate
+    // only that redundant fill; keep custom or imported backgrounds intact.
+    if(!s.styleVersion&&!c.legacyXml&&(isTimer(c.kind)||c.kind==="comparisonTime")&&c.settings?.backgroundMode==="plain"&&c.settings.backgroundColor?.slice(0,7).toLowerCase()===(s.base||"#202020").slice(0,7).toLowerCase())c={...c,settings:{...c.settings,backgroundMode:"transparent"}};
+
     if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.detailedtimer.dll")c={...c,kind:"detailed"};
     if(isTimer(c.kind)){
       const legacy=legacyTimerSettings(c.kind,c.legacyXml);
       return {...c,settings:timerSettings(c.kind,{backgroundColor:out.base,...legacy,...c.settings},out.timerSize)};
     }
     if(c.kind==="splits"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.subsplits.dll")c={...c,kind:"subsplits"};
+    if(c.kind==="unsupported"&&c.legacyPath?.toLowerCase().split(/[\\/]/).at(-1)==="livesplit.comparisontime.dll")c={...c,kind:"comparisonTime"};
+    if(c.kind==="comparisonTime")return {...c,settings:comparisonTimeSettings({...legacyComparisonTimeSettings(c.legacyXml),...c.settings},out)};
     if(isSplitList(c.kind))return {...c,settings:normalizeSplits({...legacySplitsSettings(c.legacyXml),...c.settings},out,c.kind)};
     return c;
   });
@@ -64,7 +74,7 @@ export function moveComponent(list,index,to){
 }
 const dlls=new Map([
  ["livesplit.title.dll","title"],["livesplit.splits.dll","splits"],["livesplit.subsplits.dll","subsplits"],
- ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],
+ ["livesplit.timer.dll","timer"],["livesplit.detailedtimer.dll","detailed"],["livesplit.previoussegment.dll","previous"],["livesplit.sumofbest.dll","sum"],["livesplit.comparisontime.dll","comparisonTime"],
  ["","separator"],["livesplit.separator.dll","separator"],["livesplit.blankspace.dll","blank"]
 ]);
 // Browser-only importer, matching the native importer. The original XML,

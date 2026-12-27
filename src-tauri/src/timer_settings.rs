@@ -4,10 +4,10 @@ use gtk::{gdk, prelude::*};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use crate::layout_editor::Preview;
+use crate::layout_editor::{Preview,GlobalSettings};
 
 #[derive(Clone, Deserialize)]
-pub struct Group { label: String, fields: Vec<Field> }
+pub struct Group { label: String, fields: Vec<Field>, #[serde(default)] columns: Option<usize> }
 #[derive(Clone, Deserialize)]
 struct Field {
     key: String, label: String, kind: String, value: Value,
@@ -17,6 +17,7 @@ struct Field {
     depends: Option<(String,Value)>,
     #[serde(default,rename="inlineGroup")] inline_group: Option<String>,
     #[serde(default,rename="visibleWhen")] visible_when: Option<(String,Value)>,
+    #[serde(default,rename="rowVisibleWhen")] row_visible_when: Option<(String,Value)>,
 }
 pub type Schemas = HashMap<String,Vec<Group>>;
 type Reader = Box<dyn Fn() -> Value>;
@@ -104,7 +105,7 @@ fn rebuild_columns(root:&gtk::Box,data:&Rc<RefCell<Vec<Value>>>,options:&ColumnO
 fn set_dependency(target:&gtk::Widget,enabled:bool,hide:bool){
     if hide{
         target.set_no_show_all(!enabled);
-        target.set_visible(enabled);
+        if enabled{target.show_all();}else{target.hide();}
     }else{target.set_sensitive(enabled);}
 }
 fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)->(gtk::ScrolledWindow,Vec<Control>) {
@@ -122,7 +123,14 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
             frame.add(&container);body.pack_start(&frame,false,false,0);
         }
         let mut inline_rows=HashMap::<String,gtk::Box>::new();
-        for field in &group.fields{
+        let columns=group.columns.unwrap_or(1).clamp(1,2);
+        // Paired settings share actual grid rows, not two independent vertical
+        // stacks. Long GTK theme labels cannot push a swatch out of alignment.
+        let grid=if columns==2{
+            let grid=gtk::Grid::new();grid.set_column_spacing(18);grid.set_row_spacing(7);grid.set_column_homogeneous(true);
+            grid.set_hexpand(true);container.pack_start(&grid,false,false,0);Some(grid)
+        }else{None};
+        for (index,field) in group.fields.iter().enumerate(){
             if field.kind=="hint"{
                 let hint=label(&field.label);hint.set_line_wrap(true);hint.set_max_width_chars(60);
                 container.pack_start(&hint,false,false,0);continue;
@@ -206,17 +214,27 @@ fn editable_page(groups:&[Group], settings:&Map<String,Value>, changed:Changed)-
                 w.connect_font_set(move|w|{if let Some(v)=w.font(){changed(key.clone(),Value::String(v.to_string()));}});
             }
             if field.inline_group.is_none()&&field.kind!="check"&&field.kind!="columns"{
-                let l=label(&field.label);l.set_size_request(165,-1);row.pack_start(&l,false,false,0);
+                let l=label(&field.label);
+                if columns==2{l.set_line_wrap(true);l.set_max_width_chars(24);l.set_hexpand(true);row.pack_start(&l,true,true,0);}
+                else{l.set_size_request(165,-1);row.pack_start(&l,false,false,0);}
             }
             let expand=matches!(field.kind.as_str(),"select"|"slider"|"font"|"columns"|"number");
-            row.pack_start(&widget,expand,expand,0);
-            if field.inline_group.is_none(){container.pack_start(&row,false,false,0);}
+            if columns==2&&field.kind=="color"{
+                widget.set_size_request(40,-1);
+                row.pack_end(&widget,false,false,0);
+            }else{row.pack_start(&widget,expand,expand,0);}
+            if field.inline_group.is_none(){
+                if let Some(grid)=&grid{row.set_hexpand(true);grid.attach(&row,(index%2) as i32,(index/2) as i32,1,1);}
+                else{container.pack_start(&row,false,false,0);}
+            }
             if let Some((key,v))=&field.depends{
-                let target=if field.inline_group.is_some(){widget.clone()}else{row.upcast()};
+                let target=if field.inline_group.is_some(){widget.clone()}else{row.clone().upcast()};
                 dependencies.push((target,key.clone(),v.clone(),false));
             }
+            if let Some((key,v))=&field.row_visible_when{dependencies.push((row.clone().upcast(),key.clone(),v.clone(),true));}
             if let Some((key,v))=&field.visible_when{
-                dependencies.push((widget.clone(),key.clone(),v.clone(),true));
+                let target=if field.inline_group.is_some(){widget.clone()}else{row.clone().upcast()};
+                dependencies.push((target,key.clone(),v.clone(),true));
             }
             controls.push(Control{key:field.key.clone(),get});
         }
@@ -252,7 +270,7 @@ fn placeholder()->gtk::Box {
     body
 }
 
-pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutComponent], schemas:&Schemas, selected:Option<usize>, preview:Preview)->bool{
+pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutComponent], global:&mut GlobalSettings, schemas:&Schemas, selected:Option<usize>, preview:Preview)->bool{
     let dialog=gtk::Dialog::builder().title("Layout Settings").transient_for(parent).modal(true)
         .destroy_with_parent(true).default_width(570).default_height(720).resizable(true).build();
     dialog.add_button("Cancel",gtk::ResponseType::Cancel);
@@ -260,22 +278,37 @@ pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutCompo
     let tabs=gtk::Notebook::new();tabs.set_scrollable(true);
     // One real notebook page per component, in exactly the layout order;
     // duplicates and unsupported imported components remain separate pages.
-    tabs.append_page(&placeholder(),Some(&gtk::Label::new(Some("Layout"))));
     let draft=Rc::new(RefCell::new(entries.to_vec()));
+    let global_draft=Rc::new(RefCell::new(global.clone()));
+    let mut global_controls=Vec::new();
+    if let Some(groups)=schemas.get("layout"){
+        let changed:Changed={
+            let draft=draft.clone();let g=global_draft.clone();let p=preview.clone();
+            Rc::new(move|key,value|{
+                let mut values=g.borrow_mut();
+                if values.get(&key)==Some(&value){return;}
+                values.insert(key,value);
+                p(&draft.borrow(),&values);
+            })
+        };
+        let (page,controls)=editable_page(groups,global,changed);
+        global_controls=controls;
+        tabs.append_page(&page,Some(&gtk::Label::new(Some("Layout"))));
+    }else{tabs.append_page(&placeholder(),Some(&gtk::Label::new(Some("Layout"))));}
     let mut pages=Vec::new();let mut initial=0;
     for (index,entry) in entries.iter().enumerate(){
         let name=gtk::Label::new(Some(&entry.label()));
         let tab=if let Some(groups)=schemas.get(entry.kind()){
             let values=entry.settings();
             let changed:Changed={
-                let draft=draft.clone();let p=preview.clone();
+                let draft=draft.clone();let p=preview.clone();let g=global_draft.clone();
                 Rc::new(move|key,value|{
                     let mut draft=draft.borrow_mut();
                     let mut settings=draft[index].settings();
                     if settings.get(&key)==Some(&value){return;}
                     settings.insert(key,value);
                     draft[index].set_settings(settings);
-                    p(&draft);
+                    p(&draft,&g.borrow());
                 })
             };
             let (page,controls)=editable_page(groups,&values,changed);
@@ -288,6 +321,7 @@ pub fn edit(parent:&gtk::Dialog, entries:&mut [super::layout_editor::LayoutCompo
     dialog.show_all();tabs.set_current_page(Some(initial));
     let accepted=dialog.run()==gtk::ResponseType::Ok;
     if accepted{
+        for c in global_controls{global.insert(c.key,(c.get)());}
         for (index,controls) in pages{
             let mut values=entries[index].settings();
             for c in controls{values.insert(c.key,(c.get)());}

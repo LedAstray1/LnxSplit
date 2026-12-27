@@ -1,3 +1,5 @@
+import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,fontProperties,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,comparisonTime} from "./comparison-time-model.js";
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon} from "./subsplits-model.js";
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,formatTime,delta,parseTime} from "./preview-engine.js";
@@ -12,6 +14,8 @@ const win=native?window.__TAURI__.window.getCurrentWindow():null;
 const preview=native?null:new PreviewEngine();
 let revision=0;let settings=normalizeLayout(),view=null,busy=false,globalKeys=false,polling=false,menuPos={x:0,y:0},noticeTimer,nativeEditorOpen=false;
 let mounted=[],mountKey="",layoutSessionId=0;
+let ignoredMouse=false,mouseUnsupported=false,lastWindowAppearance="";
+let systemFontFamily="system-ui";
 try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
 function applyVisibility(){
@@ -48,13 +52,67 @@ function applyVisibility(){
  mounted.forEach((m,i)=>{
    m.spec=entries[i];
    if(hasRun&&isTimer(m.kind)){
-     const configKey=JSON.stringify([settings.base,settings.timerSize,m.spec.settings]);
+     const configKey=JSON.stringify([settings.base,settings.timerSize,settings.timerFont,settings.useSystemFonts,settings.timerSystemSize,settings.timerSystemStyle,m.spec.settings]);
      if(m.configKey!==configKey){m.configKey=configKey;configureTimer(m);}
+   }
+   if(m.kind==="comparisonTime"){
+     const c=m.settings=comparisonTimeSettings(m.spec.settings,settings),el=m.el;
+     el.style.background=splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
+     el.classList.toggle("two-rows",c.twoRows);el.style.height=comparisonTimeHeight(c,settings)+"px";
+     el.querySelector(".lc-comparison-time-label").style.color=c.overrideTextColor?c.textColor:"";
+     el.querySelector(".lc-value").style.color=c.overrideTimeColor?c.timeColor:"";
    }
    if(m.kind==="title")m.el.querySelector(".lc-attempts").hidden=!settings.attempts;
  });
 }
-function applyLayout(persist=true){for(const k of ["base","row","alternate","active","text","ahead","behind"])document.documentElement.style.setProperty("--"+k,settings[k]);document.documentElement.style.setProperty("--timer-size",settings.timerSize+"px");document.documentElement.style.setProperty("--row-size",settings.rowSize+"px");applyVisibility();if(view){render(view);syncRunHeight();}if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch{}}
+function syncMouse(){
+ if(!native)return;
+ if(!settings.ignoreMouse)mouseUnsupported=false;
+ if(mouseUnsupported)return;
+ const next=shouldIgnoreMouse(settings,view,document.hasFocus(),nativeEditorOpen);
+ if(next===ignoredMouse)return;
+ ignoredMouse=next;
+ if(typeof win.setIgnoreCursorEvents!=="function"){mouseUnsupported=true;ignoredMouse=false;return;}
+ win.setIgnoreCursorEvents(next).catch(e=>{ignoredMouse=false;mouseUnsupported=true;notify("Mouse passthrough unavailable: "+e);});
+}
+function syncWindowAppearance(){
+ if(!native||nativeEditorOpen)return;
+ const key=JSON.stringify([settings.alwaysOnTop]);
+ if(key!==lastWindowAppearance){
+  lastWindowAppearance=key;
+  invoke("apply_layout_window",{global:{alwaysOnTop:settings.alwaysOnTop}}).catch(e=>{lastWindowAppearance="";notify(e);});
+ }
+ syncMouse();
+}
+function applyLayout(persist=true){
+ const root=document.documentElement,el=$("timer-window");
+ for(const k of ["base","row","alternate","active","text","ahead","behind","aheadLosing","behindGaining","bestSegment","notRunning","personalBest","paused","thinSeparators","separators","textOutlines","shadows"])root.style.setProperty("--"+k,settings[k]);
+ root.style.setProperty("--timer-size",settings.timerSize+"px");root.style.setProperty("--row-size",settings.rowSize+"px");
+ for(const [role,key] of [["timer","timerFont"],["times","timesFont"],["text","textFont"]]){
+  const f=layoutFont(settings,role,systemFontFamily);root.style.setProperty("--"+role+"-font-family",f.family);root.style.setProperty("--"+role+"-font-weight",f.weight);root.style.setProperty("--"+role+"-font-style",f.style);root.style.setProperty("--"+role+"-font-size",f.size+"px");
+ }
+ el.style.setProperty("--layout-background",splitBackground(settings.backgroundMode,settings.base,settings.base2));
+ el.classList.toggle("no-aa",!settings.antiAliasing);el.classList.toggle("drop-shadows",settings.dropShadows);
+ const effects=glyphEffects(settings);
+ el.classList.toggle("text-outlines",effects.alpha>0);
+ const flood=$("layout-outline-color");flood.setAttribute("flood-color",effects.color);flood.setAttribute("flood-opacity",String(effects.alpha));
+ el.style.setProperty("--text-filters",effects.filter);
+ el.style.setProperty("--clock-font-scale",String(timerFontScale(settings)));
+ // Render the entire timer onto the transparent window once, including backgrounds and glyphs.
+ el.style.opacity=String(layoutOpacity(settings));
+ applyVisibility();if(view){render(view);syncRunHeight();}
+ syncWindowAppearance();
+ if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(settings));}catch(e){notify("Could not save Layout: "+e);}
+}
+async function refreshSystemFont(){
+ if(!native||nativeEditorOpen)return;
+ try{
+  const description=await invoke("system_font");
+  const family=fontProperties(description).family;
+  if(family!==systemFontFamily){systemFontFamily=family;if(settings.useSystemFonts)applyLayout(false);}
+ }catch{} // A browser/system fallback is available if GTK cannot supply a name.
+}
+window.addEventListener("focus",()=>{syncMouse();refreshSystemFont();});window.addEventListener("blur",syncMouse);
 function displayLayout(layout,persist){settings=layout;applyLayout(persist);}
 function logicalSize(size){const LogicalSize=window.__TAURI__.dpi?.LogicalSize??window.__TAURI__.window.LogicalSize;return new LogicalSize(size.width,size.height);}
 function resizeWindow(size){if(!native)return Promise.resolve();return win.setSize(logicalSize(size));}
@@ -78,8 +136,8 @@ async function queueWindowResize(size,initial=false){
 function syncRunHeight(initial=false){
  if(!native||!view?.hasRun||nativeEditorOpen)return;
  const entries=mounted.map(m=>isSplitList(m.kind)?{kind:m.kind,settings:normalizeSplits(m.spec.settings,settings,m.kind)}:{kind:m.kind,height:m.el.getBoundingClientRect().height});
- const hasSplits=entries.some(c=>isSplitList(c.kind));
- if(!hasSplits){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
+ const hasAutoHeight=entries.some(c=>isSplitList(c.kind)||c.kind==="comparisonTime");
+ if(!hasAutoHeight){lastRequestedHeight=null;if(initial)queueWindowResize(RUN_SIZE,true);return;}
  const targetHeight=Math.max(44,runLayoutHeight(entries));
  const available=window.screen?.availHeight;
  const height=Number.isFinite(available)&&available>44?Math.min(targetHeight,available):targetHeight;
@@ -147,7 +205,7 @@ function fitSplitColumns(m,c){
  if(c.columnLabels)for(const [j,cell] of [...header.children].slice(1).entries())widths[j]=Math.max(widths[j],Math.min(100,measure(cell,"header")));
  // Even when the delta is empty, reserve only the width of a short value,
  // rather than a large fixed column. This avoids a jump at the first split.
- const sampleWidth=(text,size)=>{if(!columnContext)return text.length*8;columnContext.font=`${size}px ${getComputedStyle(el).fontFamily}`;return Math.ceil(columnContext.measureText(text).width)+2;};
+ const sampleWidth=(text,size)=>{if(!columnContext)return text.length*8;const f=layoutFont(settings,"times",systemFontFamily);columnContext.font=`${f.weight} ${f.size}px ${f.family}`;return Math.ceil(columnContext.measureText(text).width)+2;};
  for(let j=0;j<widths.length;j++){
    const column=c.columns[j],isDelta=column.type==="delta"||column.type==="segmentDelta";
    const digits=+(isDelta?c.deltaAccuracy:c.timeAccuracy);
@@ -190,7 +248,10 @@ function updateSplitValues(row,i,v,c,position){
   const value=columnValue(v,i,c.columns[j],row.dataset.groupStart==null?null:+row.dataset.groupStart);const formatted=formatColumn(value.value,value.isDelta,c);if(cell.textContent!==formatted){changed ||= cell.textContent.replace(/\d/g,"0")!==formatted.replace(/\d/g,"0");cell.textContent=formatted;}
   if(cell.classList.contains("delta")!==value.isDelta)changed=true;
   cell.classList.toggle("delta",value.isDelta);cell.classList.toggle("split-time",!value.isDelta);color(cell,value.isDelta?value.value:null);
-  cell.style.color=value.live&&c.liveOverride?c.liveColor:!value.isDelta&&c.timeOverride?c["time"+position]:"";
+  const column=c.columns[j],previous=i>0?columnValue(v,i-1,column):null;
+  const method=column.method==="current"?v.method:column.method,methodKey=method==="GameTime"?"gameTime":"realTime",r=v.rows[i]?.times?.[methodKey],priorActual=i===0?0:v.rows[i-1]?.times?.[methodKey]?.actual;
+  const gold=value.isDelta&&!value.live&&row.dataset.groupStart==null&&r?.actual!=null&&r.best!=null&&priorActual!=null&&r.actual-priorActual<=r.best+1e-6;
+  cell.style.color=value.live&&c.liveOverride?c.liveColor:!value.isDelta&&c.timeOverride?c["time"+position]:value.isDelta?deltaColor(value.value,previous?.isDelta?previous.value:null,settings,gold):"";
  });
  return changed;
 }
@@ -225,7 +286,7 @@ function renderSplits(m,v,rowKey,browseMoved=false){
  const browse=sub&&c.subMode==="contextual"&&m.manualScrolling&&Number.isFinite(m.browsePosition);
  const plan=sub?subsplitScrollPlan(v.rows,v.index,c,capacity,browse?m.browsePosition:null):splitScrollPlan(v.rows.length,v.index,c,capacity);
  m.rowKey=rowKey;m.listSettings=c;
- const key=JSON.stringify([rowKey,c,capacity,browse?plan.focusGroupStart:null]);
+ const key=JSON.stringify([rowKey,c,capacity,settings.textFont,settings.timesFont,settings.useSystemFonts,settings.textSystemStyle,settings.timesSystemStyle,settings.textSystemSize,settings.timesSystemSize,systemFontFamily,browse?plan.focusGroupStart:null]);
  const makeRow=entry=>entry==null?createSplitRow(null,null,v,c):sub?entry.kind==="header"?createSectionHeader(entry,v,c):createSplitRow(v.rows[entry.i],entry.i,v,c,entry):createSplitRow(v.rows[entry],entry,v,c);
  if(key!==m.splitKey){
   m.splitKey=key;header.hidden=!c.columnLabels;header.style.color=c.labelColor;
@@ -272,14 +333,14 @@ function configureTimer(m){
  el.style.background=bg;
  const clock=detailed?el.querySelector(".lc-attempt-clock"):el;
  function setupClock(clock,size,frac,gradient){
-   clock.style.setProperty("--component-size",size+"px");clock.style.setProperty("--fraction-ratio",frac/100);
+   clock.style.setProperty("--component-size",size*timerFontScale(settings)+"px");clock.style.setProperty("--fraction-ratio",frac/100);
    clock.classList.toggle("clock-gradient",gradient);
  }
  if(!detailed){
-   el.style.height=c.height+"px";setupClock(clock,c.height-10,c.decimalSize,c.gradient);
+   el.style.height=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";setupClock(clock,c.height-10,c.decimalSize,c.gradient);
    el.classList.toggle("clock-centered",c.center);
  }else{
-   el.style.minHeight=c.height+"px";
+   el.style.minHeight=Math.ceil(c.height*Math.max(1,timerFontScale(settings)))+"px";
    setupClock(clock,Math.max(25,(c.height-22)*(1-c.segmentSize/100)),c.decimalSize,c.gradient);
    const segment=el.querySelector(".lc-segment-clock");setupClock(segment,Math.max(16,(c.height-22)*c.segmentSize/100),c.segmentDecimalSize,c.segmentGradient);
    const name=el.querySelector(".lc-detailed-name");name.hidden=!c.showName;fontStyle(name,c.nameFont);name.style.color=c.nameColor;
@@ -308,7 +369,7 @@ function renderTimer(m,v){
  const method=selectedMethod(v,c);
  const d=v.timerDetails?.[method==="GameTime"?"gameTime":"realTime"];
  const time=d?d.time:method===v.method?v.time:null;
- const colorValue=timerClockColor(c,d?.pace,v.phase);
+ const colorValue=!c.overrideColor&&d?.pace==="bestSegment"?(settings.showBestSegments?(settings.rainbowBest?"var(--rainbow-gold)":"var(--bestSegment)"):"var(--text)"):timerClockColor(c,d?.pace,v.phase);
  setClock(detailed?el.querySelector(".lc-attempt-clock"):el,time,c.format,c.digits,colorValue,v.phase);
  if(!detailed)return;
  setClock(el.querySelector(".lc-segment-clock"),d?.segmentTime,c.segmentFormat,c.segmentDigits,c.segmentColor,v.phase);
@@ -324,6 +385,7 @@ function renderTimer(m,v){
 }
 function render(v){
  if(!v)return;
+ if(settings.rainbowBest)document.documentElement.style.setProperty("--rainbow-gold",`hsl(${(Date.now()/14)%360} 90% 65%)`);
  const wasEmpty=!view?.hasRun,initial=wasEmpty&&v.hasRun,categoryChanged=view?.category!==v.category;view=v;
  if(wasEmpty!==!v.hasRun){applyVisibility();if(!v.hasRun)lastRequestedHeight=null;}
  const [a,b]=v.hasRun?timeParts(v.time):compactParts(timeParts(v.time));
@@ -336,14 +398,16 @@ function render(v){
    const {kind,el}=m,q=selector=>el.querySelector(selector);
    if(kind==="title"){q(".lc-game").textContent=v.game||"Untitled run";q(".lc-category").textContent=v.category;q(".lc-attempts").textContent=v.attempts;}
    else if(isTimer(kind)){
-     if(!v.hasRun){q(".lc-clock-main").textContent=a;q(".lc-clock-fraction").textContent=b;el.classList.toggle("paused",v.phase==="Paused");el.classList.toggle("running",v.phase==="Running");color(el,v.phase==="Paused"?null:timerDelta);}
+     if(!v.hasRun){q(".lc-clock-main").textContent=a;q(".lc-clock-fraction").textContent=b;el.classList.toggle("paused",v.phase==="Paused");el.classList.toggle("running",v.phase==="Running");color(el,v.phase==="Paused"?null:timerDelta);el.style.color=timerClockColor({},v.timerDetails?.[v.method==="GameTime"?"gameTime":"realTime"]?.pace,v.phase);}
      else renderTimer(m,v);
    }
    else if(isSplitList(kind))renderSplits(m,v,rowKey);
-   else if(kind==="previous"){q(".lc-value").textContent=delta(previous);color(q(".lc-value"),previous);}
+   else if(kind==="comparisonTime"){const result=comparisonTime(v,m.settings);q(".lc-comparison-time-label").textContent=result.label;q(".lc-value").textContent=result.text;}
+   else if(kind==="previous"){q(".lc-value").textContent=delta(previous);q(".lc-value").style.color=deltaColor(previous,0,settings);}
    else if(kind==="sum")q(".lc-value").textContent=sum;
  }
  if(initial||categoryChanged&&v.hasRun)syncRunHeight(initial);
+ syncMouse();
 }
 async function call(fn,params={}){if(native)return invoke(fn,params);switch(fn){case "state":return preview.state();case "action":return preview.action(params.name);case "compare":return preview.compare(params.name);case "new_run":return preview.newRun(params.game,params.category,params.names);case "edit_splits":return preview.edit(params.game,params.category,params.names);default:throw Error("Available in the desktop application only.");}}
 async function perform(fn,params={}){if(busy)return false;busy=true;revision++;try{render(await call(fn,params));return true;}catch(e){notify(e);return false;}finally{busy=false;}}
@@ -455,16 +519,18 @@ async function editRun(fresh){
 }
 async function openSplits(){if(native){await perform("open_splits");}else{$("file").click();}}
 $("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);preview.rows[i].gameBest=parseTime(n.querySelector("BestSegmentTime > GameTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
-function previewTimerSettings(draft,selected,live){
+function previewTimerSettings(draft,selected,live,outerGlobal){
  const panel=document.createElement("dialog");panel.className="timer-settings-preview";const form=document.createElement("form");form.method="dialog";
  const title=document.createElement("h2");title.textContent="Layout Settings";form.append(title);
  const tabs=document.createElement("div"),body=document.createElement("div");
  tabs.className="layout-settings-tabs";tabs.setAttribute("role","tablist");body.setAttribute("role","tabpanel");form.append(tabs,body);
  const entries=draft.map((c,i)=>[c,i]);
- const schemaFor=kind=>isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
- const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)).map(([c,i])=>[i,isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
+ const schemaFor=kind=>kind==="comparisonTime"?comparisonTimeSchema(view?.comparisons,settings):isSplitList(kind)?splitsSchema(view?.comparisons,settings,kind):timerSchema(kind,view?.comparisons,settings.timerSize);
+ const globalDraft={...outerGlobal};
+ const values=new Map(entries.filter(([c])=>isTimer(c.kind)||isSplitList(c.kind)||c.kind==="comparisonTime").map(([c,i])=>[i,c.kind==="comparisonTime"?comparisonTimeSettings(c.settings,settings):isSplitList(c.kind)?normalizeSplits(c.settings,settings,c.kind):timerSettings(c.kind,c.settings,settings.timerSize,view?.comparisons)]));
  let active=Number.isInteger(selected)&&selected>=0&&selected<draft.length?selected:-1;
  const nestedComponents=()=>draft.map((c,i)=>values.has(i)?{...c,settings:values.get(i)}:c);
+ const update=()=>live(nestedComponents(),globalDraft);
  const tabItems=layoutSettingsTabs(draft);
  for(const {index,label:name} of tabItems){
    const tab=document.createElement("button");tab.type="button";tab.textContent=name;tab.setAttribute("role","tab");tab.dataset.index=index;
@@ -473,24 +539,27 @@ function previewTimerSettings(draft,selected,live){
  function draw(){
    for(const tab of tabs.children)tab.setAttribute("aria-selected",String(Number(tab.dataset.index)===active));
    body.replaceChildren();
-   if(!values.has(active)){body.append(paragraph("Settings are not implemented yet."));return;}
-   const v=values.get(active),groups=schemaFor(draft[active].kind),rows=[];
-   const syncDependencies=()=>{for(const [f,i] of rows){i.disabled=!fieldEnabled(f,v);i.hidden=!fieldVisible(f,v);}};
-   for(const group of groups){const inlineRows=new Map();const box=document.createElement("fieldset");if(group.label){const legend=document.createElement("legend");legend.textContent=group.label;box.append(legend);}
+   if(active!==-1&&!values.has(active)){body.append(paragraph("Settings are not implemented yet."));return;}
+   const v=active===-1?globalDraft:values.get(active),groups=active===-1?globalLayoutSchema():schemaFor(draft[active].kind),rows=[];
+   const syncDependencies=()=>{for(const [f,i] of rows){
+     i.disabled=!fieldEnabled(f,v);(f.inlineGroup?i:i.closest("label.field")||i).hidden=!fieldVisible(f,v);
+     if(f.rowVisibleWhen){const row=i.closest(".inline-background-row");if(row)row.hidden=!fieldVisible({visibleWhen:f.rowVisibleWhen},v);}
+   }};
+   for(const group of groups){const inlineRows=new Map();const box=document.createElement("fieldset");if(group.columns===2)box.classList.add("settings-columns");if(group.label){const legend=document.createElement("legend");legend.textContent=group.label;box.append(legend);}
      for(const f of group.fields){
        if(f.kind==="hint"){box.append(paragraph(f.label));continue;}
        if(f.kind==="columns"){
          const add=document.createElement("button");add.type="button";add.textContent="Add Column";add.disabled=v.columns.length>=16;
-         add.onclick=()=>{v.columns.push({name:"Time",type:"split",comparison:"current",method:"current"});live(nestedComponents());draw();};box.append(add);
+         add.onclick=()=>{v.columns.push({name:"Time",type:"split",comparison:"current",method:"current"});update();draw();};box.append(add);
          v.columns.forEach((column,j)=>{
            const sub=document.createElement("fieldset");const legend=document.createElement("legend");legend.textContent="Column: "+column.name;sub.append(legend);
            for(const [k,l] of [["name","Name"],["type","Column Type"],["comparison","Comparison"],["method","Timing Method"]]){
              const i=k==="name"?input("text",column[k]):document.createElement("select");
              if(k!=="name"){const choices=f.columnOptions[k];i.append(...choices.map(([k,l])=>new Option(l,k)));if(!choices.some(([x])=>x===column[k]))i.append(new Option(column[k],column[k]));}
-             i.value=column[k];i.oninput=()=>{column[k]=i.value;if(k==="name")legend.textContent="Column: "+i.value;live(nestedComponents());};sub.append(field(l,i));
+             i.value=column[k];i.oninput=()=>{column[k]=i.value;if(k==="name")legend.textContent="Column: "+i.value;update();};sub.append(field(l,i));
            }
            for(const [label,action,disabled] of [["Move Up",()=>{v.columns=moveComponent(v.columns,j,j-1);},j===0],["Move Down",()=>{v.columns=moveComponent(v.columns,j,j+1);},j===v.columns.length-1],["Remove Column",()=>{v.columns.splice(j,1);},false]]){
-             const b=document.createElement("button");b.type="button";b.textContent=label;b.disabled=disabled;b.onclick=()=>{action();live(nestedComponents());draw();};sub.append(b);
+             const b=document.createElement("button");b.type="button";b.textContent=label;b.disabled=disabled;b.onclick=()=>{action();update();draw();};sub.append(b);
            }box.append(sub);
          });continue;
        }
@@ -504,19 +573,19 @@ function previewTimerSettings(draft,selected,live){
          i.setAttribute("aria-label",f.label);row.append(i);
        }else box.append(field(f.label,i));
        rows.push([f,i]);
-       i.oninput=()=>{v[f.key]=f.kind==="check"?i.checked:(f.kind==="slider"||f.kind==="number")?+i.value:i.value;syncDependencies();live(nestedComponents());};
+       i.oninput=()=>{v[f.key]=f.kind==="check"?i.checked:(f.kind==="slider"||f.kind==="number")?+i.value:i.value;syncDependencies();update();};
      }body.append(box);
    }syncDependencies();
  }
  draw();
  const buttons=document.createElement("div");buttons.className="actions";
  for(const label of ["Cancel","OK"]){const b=document.createElement("button");b.type="submit";b.value=label;b.textContent=label;buttons.append(b);}
- form.append(buttons);panel.append(form);document.body.append(panel);panel.addEventListener("close",()=>{if(panel.returnValue==="OK")for(const [i,v] of values)draft[i].settings=v;live(draft);panel.remove();},{once:true});panel.showModal();
+ form.append(buttons);panel.append(form);document.body.append(panel);panel.addEventListener("close",()=>{if(panel.returnValue==="OK"){for(const [i,v] of values)draft[i].settings=v;Object.assign(outerGlobal,globalDraft);}live(draft,outerGlobal);panel.remove();},{once:true});panel.showModal();
 }
 async function editLayout(){
  if(native){
    if(nativeEditorOpen)return;
-   nativeEditorOpen=true;
+   nativeEditorOpen=true;syncMouse();
    const session=++layoutSessionId;
    const original=settings,edit=createLayoutEditSession(original,displayLayout,session);
    let unlisten,committed=false;
@@ -525,16 +594,17 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,components:original.components,schemas:{timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
-     committed=Array.isArray(result);edit.finish(result);
-   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;}
+     const result=await invoke("open_layout_editor",{session,components:original.components,global:globalLayoutSettings(original),schemas:{layout:globalLayoutSchema(),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.ceil(m.el.getBoundingClientRect().height)]))}});
+     committed=Array.isArray(result?.components);edit.finish(result);
+   }finally{edit.finish();unlisten?.();nativeEditorOpen=false;lastWindowAppearance="";syncWindowAppearance();}
    if(committed)syncRunHeight();
    return;
  }
  if($("editor").open)return;
  const edit=createLayoutEditSession(settings,displayLayout);
+ const outerGlobal=globalLayoutSettings(settings);
  let draft=settings.components.map(c=>({...c,settings:c.settings?{...c.settings}:undefined})),selected=0,dragged=null;
- const live=components=>edit.preview(components);
+ const live=(components,global=outerGlobal)=>edit.preview({components,global});
  const grid=document.createElement("div");grid.className="layout-edit-grid";
  const toolbar=document.createElement("div");toolbar.className="layout-edit-tools";
  const list=document.createElement("div");list.className="layout-edit-list";list.setAttribute("role","listbox");
@@ -548,7 +618,7 @@ async function editLayout(){
  toolbar.append(add,picker,remove,up,down);grid.append(toolbar,list);
  function draw(){
    list.replaceChildren(...draft.map((c,i)=>{
-     const row=button(componentLabel(c),componentLabel(c),()=>{selected=i;for(const [j,child] of [...list.children].entries())child.setAttribute("aria-selected",String(j===i));remove.disabled=draft.length<=1;up.disabled=i<=0;down.disabled=i>=draft.length-1;});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;row.ondblclick=()=>previewTimerSettings(draft,i,live);
+     const row=button(componentLabel(c),componentLabel(c),()=>{selected=i;for(const [j,child] of [...list.children].entries())child.setAttribute("aria-selected",String(j===i));remove.disabled=draft.length<=1;up.disabled=i<=0;down.disabled=i>=draft.length-1;});row.className="layout-edit-row";row.setAttribute("role","option");row.setAttribute("aria-selected",String(i===selected));row.draggable=true;row.ondblclick=()=>previewTimerSettings(draft,i,live,outerGlobal);
      row.ondragstart=e=>{dragged=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",String(i));};
      row.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect="move";};
      row.ondrop=e=>{e.preventDefault();if(dragged!==null){selected=dragged;move(i);dragged=null;}};
@@ -557,21 +627,21 @@ async function editLayout(){
    remove.disabled=draft.length<=1;up.disabled=selected<=0;down.disabled=selected>=draft.length-1;add.disabled=draft.length>=128;
  }
  const footer=document.createElement("div");footer.className="layout-edit-footer";
- for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>previewTimerSettings(draft,-1,live));b.disabled=label!=="Layout";footer.append(b);}
+ for(const label of ["Layout","Set Size"]){const b=button(label,label,()=>previewTimerSettings(draft,-1,live,outerGlobal));b.disabled=label!=="Layout";footer.append(b);}
  for(const label of ["Horizontal","Vertical"]){const l=document.createElement("label"),r=input("radio",label);r.name="layout-direction";r.checked=label==="Vertical";r.disabled=label==="Horizontal";l.append(r,label);footer.append(l);}
- draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish(draft);return true;});
+ draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish({components:draft,global:outerGlobal});return true;});
  $("editor").addEventListener("close",()=>edit.finish(),{once:true});
 }
 async function saveLayout(){if(native){if(await invoke("save_layout",{json:JSON.stringify(settings,null,2)}))notify("Layout saved");return;}const blob=new Blob([JSON.stringify(settings,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="layout.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function importLayout(json){
  const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
- settings=normalizeLayout({...parsed,alwaysOnTop:settings.alwaysOnTop});applyLayout();
+ settings=normalizeLayout(parsed);applyLayout();
  if(parsed.legacy?.format==="lsl"){const n=settings.components.filter(c=>!supported(c)).length;notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));}
 }
 async function openLayout(){if(native){const json=await invoke("open_layout");if(json!=null)importLayout(json);}else $("layout-file").click();}
 $("layout-file").onchange=async()=>{try{const f=$("layout-file").files[0];if(f){importLayout(await f.text());}}catch(e){notify(e);}finally{$("layout-file").value="";}};
-async function toggleTop(){if(!native)return;await win.setAlwaysOnTop(!settings.alwaysOnTop);settings.alwaysOnTop=!settings.alwaysOnTop;applyLayout();await invoke("native_menu_top",{enabled:settings.alwaysOnTop});}
+async function toggleTop(){if(!native)return;settings.alwaysOnTop=!settings.alwaysOnTop;applyLayout();}
 async function editSettings(){
  if(native){
    const result=await nativeForm("Settings",[
@@ -583,5 +653,5 @@ async function editSettings(){
    return;
  }
  const [l,i]=check("Enable global hotkeys (X11)",globalKeys);i.disabled=!native;const rows=[["Start / Split","F8"],["Reset","F9"],["Undo Split","F10"],["Skip Split","F11"],["Pause / Resume","F7"]].map(([label,key])=>{const row=document.createElement("div");row.className="key-row";const left=document.createElement("span"),right=document.createElement("kbd");left.textContent=label;right.textContent=key;row.append(left,right);return row;});dialog("Settings",[...rows,l,paragraph(native?"Wayland global shortcuts are not implemented yet. Local hotkeys are always available when global shortcuts are disabled.":"Browser preview: local hotkeys only.")],async()=>{if(native&&i.checked!==globalKeys){try{await invoke("global_hotkeys",{enabled:i.checked});globalKeys=i.checked;}catch(e){globalKeys=false;notify(e);return false;}}return true;});}
-applyLayout();if(native&&settings.alwaysOnTop)win.setAlwaysOnTop(true).then(()=>invoke("native_menu_top",{enabled:true})).catch(e=>{settings.alwaysOnTop=false;applyLayout();notify(e);});
+applyLayout();refreshSystemFont();
 refresh();setInterval(refresh,native?40:30);

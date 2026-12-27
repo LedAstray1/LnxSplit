@@ -83,8 +83,12 @@ fn timer_pace(snapshot:&livesplit_core::timing::Snapshot<'_>,method:TimingMethod
         timing_method:Some(method), ..Default::default()
     });
     match component.state(snapshot,&GeneralLayoutSettings::default()).semantic_color {
-        SemanticColor::AheadGainingTime|SemanticColor::AheadLosingTime|SemanticColor::PersonalBest=>"ahead",
-        SemanticColor::BehindGainingTime|SemanticColor::BehindLosingTime=>"behind",
+        SemanticColor::AheadGainingTime=>"ahead",
+        SemanticColor::AheadLosingTime=>"aheadLosing",
+        SemanticColor::BehindGainingTime=>"behindGaining",
+        SemanticColor::BehindLosingTime=>"behind",
+        SemanticColor::PersonalBest=>"personalBest",
+        SemanticColor::BestSegment=>"bestSegment",
         SemanticColor::Paused=>"paused",
         _=>"neutral",
     }
@@ -331,7 +335,7 @@ fn main() {
             }
         }).build());
     }
-    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor])
+    builder.setup(|app| { native_ui::install(app.handle())?; Ok(()) }).invoke_handler(tauri::generate_handler![state, segment_icon, action, compare, load_splits, open_splits, save_splits, edit_splits, new_run, global_hotkeys, open_layout, save_layout, native_ui::native_form, native_ui::native_menu_top, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::apply_layout_window, layout_editor::system_font])
         .run(tauri::generate_context!())
         .expect("error launching timer");
 }

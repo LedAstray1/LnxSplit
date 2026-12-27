@@ -15,6 +15,7 @@ const AVAILABLE: &[(&str, &str)] = &[
     ("detailed", "Detailed Timer"),
     ("previous", "Previous Segment"),
     ("sum", "Sum of Best"),
+    ("comparisonTime", "Comparison Time"),
     ("separator", "Separator"),
     ("blank", "Blank Space"),
 ];
@@ -59,6 +60,7 @@ fn legacy_kind(path: &str) -> (&'static str, Option<&'static str>) {
         "livesplit.timer.dll" => ("timer", None),
         "livesplit.previoussegment.dll" => ("previous", None),
         "livesplit.sumofbest.dll" => ("sum", None),
+        "livesplit.comparisontime.dll" => ("comparisonTime", None),
         "" | "livesplit.separator.dll" => ("separator", None),
         "livesplit.blankspace.dll" => ("blank", None),
         "livesplit.graph.dll" => ("unsupported", Some("Graph")),
@@ -162,13 +164,42 @@ fn small_button(label: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-pub(crate) type Preview = Rc<dyn Fn(&[LayoutComponent])>;
+pub(crate) type GlobalSettings = serde_json::Map<String,Value>;
+pub(crate) type Preview = Rc<dyn Fn(&[LayoutComponent],&GlobalSettings)>;
+#[derive(Clone,Serialize)]
+pub struct LayoutDraft { components:Vec<LayoutComponent>, global:GlobalSettings }
+fn apply_window_appearance(parent:&gtk::ApplicationWindow,global:&GlobalSettings){
+    // The transparent WebView composites the timer at its saved opacity.
+    // GTK must not independently fade the outer window or its modal editors.
+    parent.set_keep_above(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));
+}
+#[tauri::command]
+pub async fn apply_layout_window(app:AppHandle,global:GlobalSettings)->Result<(),String>{
+    let handle=app.clone();
+    app.run_on_main_thread(move||{
+        if let Some(window)=handle.get_webview_window("main"){
+            if let Ok(parent)=window.gtk_window(){apply_window_appearance(&parent,&global);}
+        }
+        crate::native_ui::native_menu_top(global.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(false));
+    }).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+pub async fn system_font(app:AppHandle)->Result<String,String>{
+    let (send,receive)=futures_channel::oneshot::channel();
+    app.run_on_main_thread(move||{
+        let name=gtk::Settings::default().map(|s|s.property::<String>("gtk-font-name")).unwrap_or_else(||"Sans 10".to_owned());
+        let _=send.send(name);
+    }).map_err(|e|e.to_string())?;
+    receive.await.map_err(|_|"Unable to read GTK system font".to_owned())
+}
 
 #[derive(Clone,Serialize)]
 struct LayoutPreview {
     session: u32,
     revision: u64,
     components: Vec<LayoutComponent>,
+    global: GlobalSettings,
 }
 
 // Native GTK resizing is performed on the GTK thread itself. WebView IPC
@@ -180,10 +211,24 @@ pub struct PreviewGeometry {
     screen_height: i32,
     heights: std::collections::HashMap<String,i32>,
 }
-fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry)->Option<i32>{
+fn metric_height(two_rows:bool,global:&GlobalSettings)->i32{
+    let size=|key:&str|global.get(key).and_then(Value::as_str).and_then(|f|f.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok()).filter(|n|n.is_finite()).map(|n|(n*4.0/3.0).clamp(8.0,40.0)).unwrap_or(16.0);
+    let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
+    let system_size=|key:&str|global.get(key).and_then(Value::as_f64).unwrap_or(12.0).clamp(6.0,30.0)*4.0/3.0;
+    let text=if system{system_size("textSystemSize")}else{size("textFont")};
+    let time=if system{system_size("timesSystemSize")}else{size("timesFont")};
+    if two_rows{((text+time)*1.1+8.0).ceil().max(48.0) as i32}else{(text.max(time)*1.1+8.0).ceil().max(28.0) as i32}
+}
+fn timer_font_scale(global:&GlobalSettings)->f64{
+    let system=global.get("useSystemFonts").and_then(Value::as_bool).unwrap_or(false);
+    let pt=if system{global.get("timerSystemSize").and_then(Value::as_f64)}
+        else{global.get("timerFont").and_then(Value::as_str).and_then(|v|v.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok())};
+    (pt.filter(|n|n.is_finite()).unwrap_or(36.0)*4.0/3.0).clamp(8.0,96.0)/48.0
+}
+fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,global:&GlobalSettings)->Option<i32>{
     if !geometry.enabled{return None;}
-    let has_list=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"));
-    if !has_list{return None;}
+    let has_auto_height=entries.iter().any(|c|matches!(c.kind(),"splits"|"subsplits"|"comparisonTime"));
+    if !has_auto_height{return None;}
     let mut height=0;
     for component in entries{
         let s=component.settings();
@@ -196,34 +241,36 @@ fn preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry)->Option<
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "timer"=>n("height",72,30,180),
-            "detailed"=>n("height",120,65,260).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
+            "comparisonTime"=>metric_height(b("twoRows",false),global),
+            "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
+            "detailed"=>((f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32).max(geometry.heights.get("detailed").copied().unwrap_or(0).clamp(0,300)),
             other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"previous"|"sum"=>28,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),
         };
     }
     Some(height.clamp(44,if geometry.screen_height>44{geometry.screen_height}else{i32::MAX}))
 }
-fn make_preview(app:AppHandle,session:u32,parent:&gtk::ApplicationWindow,original:&[LayoutComponent],geometry:PreviewGeometry)->Preview {
+fn make_preview(app:AppHandle,session:u32,parent:&gtk::ApplicationWindow,original:&[LayoutComponent],original_global:&GlobalSettings,geometry:PreviewGeometry)->Preview {
     let revision=Cell::new(0u64);
     let baseline=parent.size();
-    let last=Cell::new(preview_height(original,&geometry));
+    let last=Cell::new(preview_height(original,&geometry,original_global));
     let parent=parent.downgrade();
-    Rc::new(move|entries|{
+    Rc::new(move|entries,global|{
         let next=revision.get()+1;revision.set(next);
-        let height=preview_height(entries,&geometry);
+        let height=preview_height(entries,&geometry,global);
         if height!=last.replace(height){
             if let Some(parent)=parent.upgrade(){
                 let (width,_)=parent.size();
                 parent.resize(width,height.unwrap_or(baseline.1));
             }
         }
+        if let Some(parent)=parent.upgrade(){apply_window_appearance(&parent,global);}
         let _=app.emit_to("main","layout-preview",LayoutPreview{
-            session,revision:next,components:entries.to_vec(),
+            session,revision:next,components:entries.to_vec(),global:global.clone(),
         });
     })
 }
 
-fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, preview:Preview, send: futures_channel::oneshot::Sender<Option<Vec<LayoutComponent>>>) {
+fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, preview:Preview, send: futures_channel::oneshot::Sender<Option<LayoutDraft>>) {
     let dialog = gtk::Dialog::builder().title("Layout Editor").transient_for(parent).modal(true)
         .destroy_with_parent(true).default_width(550).default_height(350).resizable(true).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -268,20 +315,22 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     // GTK inserts a row before filling its two columns. Wait until the model
     // is consistent; coalesce insert/delete/drag signals into one preview.
     // The settings notebook owns the preview while it is open.
+    let original_global=global.clone();
+    let global=Rc::new(RefCell::new(global));
     let suspended=Rc::new(Cell::new(false));
     let closed=Rc::new(Cell::new(false));
     let schedule_preview:Rc<dyn Fn()>={
-        let s=store.downgrade();let preview=preview.clone();
+        let s=store.downgrade();let preview=preview.clone();let global=global.clone();
         let suspended=suspended.clone();let closed=closed.clone();
         let queued=Rc::new(Cell::new(false));
         Rc::new(move||{
             if closed.get()||suspended.get()||queued.replace(true){return;}
-            let s=s.clone();let p=preview.clone();let suspended=suspended.clone();let closed=closed.clone();let queued=queued.clone();
+            let s=s.clone();let p=preview.clone();let global=global.clone();let suspended=suspended.clone();let closed=closed.clone();let queued=queued.clone();
             glib::idle_add_local_once(move||{
                 queued.set(false);
                 if closed.get()||suspended.get(){return;}
                 if let Some(s)=s.upgrade(){
-                    if let Ok(entries)=read_store(&s){if !entries.is_empty(){p(&entries);}}
+                    if let Ok(entries)=read_store(&s){if !entries.is_empty(){p(&entries,&global.borrow());}}
                 }
             });
         })
@@ -295,7 +344,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     let menu = gtk::Menu::new();
     for (category,kinds) in [
         ("Timer", &["detailed","timer"][..]), ("List", &["splits","subsplits"][..]),
-        ("Information", &["title","previous","sum"][..]), ("Media", &[][..]),
+        ("Information", &["comparisonTime","previous","sum","title"][..]), ("Media", &[][..]),
         ("Control", &[][..]), ("Other", &["separator","blank"][..])
     ] {
         let parent=gtk::MenuItem::with_label(category);
@@ -362,13 +411,15 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     size.set_sensitive(false); horizontal.set_sensitive(false);
     let schemas=Rc::new(schemas);
     let edit:Rc<dyn Fn(Option<usize>)>={
-        let d=dialog.downgrade();let s=store.clone();let schemas=schemas.clone();let p=preview.clone();let suspended=suspended.clone();
+        let d=dialog.downgrade();let s=store.clone();let schemas=schemas.clone();let p=preview.clone();let suspended=suspended.clone();let global=global.clone();
         Rc::new(move|index|{
             let Some(d)=d.upgrade()else{return;};
             let Ok(mut entries)=read_store(&s)else{return;};
             suspended.set(true);
-            p(&entries);
-            if crate::timer_settings::edit(&d,&mut entries,&schemas,index,p.clone()){
+            p(&entries,&global.borrow());
+            let mut local_global=global.borrow().clone();
+            if crate::timer_settings::edit(&d,&mut entries,&mut local_global,&schemas,index,p.clone()){
+                *global.borrow_mut()=local_global;
                 for (i,c) in entries.iter().enumerate(){if let Some(iter)=s.iter_nth_child(None,i as i32){
                     s.set_value(&iter,1,&serde_json::to_string(c).unwrap_or_default().to_value());
                 }}
@@ -376,7 +427,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
             suspended.set(false);
             // The notebook may have been cancelled: restore the outer draft,
             // not the original saved layout, until the outer editor closes.
-            p(&entries);
+            p(&entries,&global.borrow());
         })
     };
     let e=edit.clone();layout.connect_clicked(move |_|e(None));
@@ -397,23 +448,23 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     let original_parent=parent.downgrade();
     let sender = Rc::new(RefCell::new(Some(send)));
     let response_sender = sender.clone();
-    let c=closed.clone();
+    let c=closed.clone();let g=global.clone();let restore_global=original_global.clone();
     dialog.connect_response(move |d, response| {
         let result = if response == gtk::ResponseType::Ok {
             match read_store(&store) {
-                Ok(entries) if !entries.is_empty() => Some(entries),
+                Ok(entries) if !entries.is_empty() => Some(LayoutDraft{components:entries,global:g.borrow().clone()}),
                 _ => return,
             }
         } else { None };
         c.set(true);
-        if result.is_none(){if let Some(p)=original_parent.upgrade(){p.resize(original_size.0,original_size.1);}}
+        if result.is_none(){if let Some(p)=original_parent.upgrade(){p.resize(original_size.0,original_size.1);apply_window_appearance(&p,&restore_global);}}
         if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(result); }
         d.hide();
         let d = d.clone(); glib::idle_add_local_once(move || unsafe { d.destroy() });
     });
     let restore_parent=parent.downgrade();
     dialog.connect_destroy(move |_| {
-        if !closed.get(){if let Some(p)=restore_parent.upgrade(){p.resize(original_size.0,original_size.1);}}
+        if !closed.get(){if let Some(p)=restore_parent.upgrade(){p.resize(original_size.0,original_size.1);apply_window_appearance(&p,&original_global);}}
         closed.set(true);
         crate::native_ui::finish_modal_editor();
         if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }
@@ -424,7 +475,7 @@ fn make_editor(parent: &gtk::ApplicationWindow, entries: Vec<LayoutComponent>, s
     tree.grab_focus();
 }
 #[tauri::command]
-pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, schemas: crate::timer_settings::Schemas, session:u32, geometry:Option<PreviewGeometry>) -> Result<Option<Vec<LayoutComponent>>, String> {
+pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>, global:GlobalSettings, schemas: crate::timer_settings::Schemas, session:u32, geometry:Option<PreviewGeometry>) -> Result<Option<LayoutDraft>, String> {
     if components.is_empty() || components.len() > MAX_COMPONENTS { return Err("Choose between 1 and 128 layout components.".into()); }
     let (send, receive) = futures_channel::oneshot::channel();
     let handle = app.clone();
@@ -432,8 +483,8 @@ pub async fn open_layout_editor(app: AppHandle, components: Vec<LayoutComponent>
         let Some(window) = handle.get_webview_window("main") else { let _ = send.send(None); return; };
         let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
         if !crate::native_ui::begin_modal_editor() { let _ = send.send(None); return; }
-        let preview=make_preview(handle.clone(),session,&parent,&components,geometry.unwrap_or_default());
-        make_editor(&parent, components, schemas, preview, send);
+        let preview=make_preview(handle.clone(),session,&parent,&components,&global,geometry.unwrap_or_default());
+        make_editor(&parent, components, global, schemas, preview, send);
     }).map_err(|e| e.to_string())?;
     receive.await.map_err(|_| "Layout Editor closed unexpectedly.".into())
 }
@@ -471,13 +522,22 @@ mod tests {
         assert_eq!(legacy_kind("Components/LiveSplit.Splits.dll").0,"splits");
     }
     #[test]
+    fn comparison_time_import_and_height() {
+        assert_eq!(legacy_kind("Components/LiveSplit.ComparisonTime.dll").0,"comparisonTime");
+        let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:Default::default()};
+        let mut entries=vec![LayoutComponent::new("timer"),LayoutComponent::new("comparisonTime")];
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+28));
+        entries[1].set_settings(json!({"twoRows":true}).as_object().unwrap().clone());
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(72+48));
+    }
+    #[test]
     fn native_preview_reserves_requested_rows_and_fixed_components() {
         let geometry=PreviewGeometry{enabled:true,screen_height:1080,heights:[("title".to_string(),50)].into_iter().collect()};
         let mut entries=vec![LayoutComponent::new("title"),LayoutComponent::new("subsplits"),LayoutComponent::new("timer")];
-        assert_eq!(preview_height(&entries,&geometry),Some(50+8*32+1+72));
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(50+8*32+1+72));
         entries[1].set_settings(json!({"total":12,"height":32,"columnLabels":true}).as_object().unwrap().clone());
-        assert_eq!(preview_height(&entries,&geometry),Some(50+12*32+22+1+72));
-        assert_eq!(preview_height(&entries,&PreviewGeometry{enabled:false,..geometry}),None);
+        assert_eq!(preview_height(&entries,&geometry,&GlobalSettings::new()),Some(50+12*32+22+1+72));
+        assert_eq!(preview_height(&entries,&PreviewGeometry{enabled:false,..geometry},&GlobalSettings::new()),None);
     }
 
 }

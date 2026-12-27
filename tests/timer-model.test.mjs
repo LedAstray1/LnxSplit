@@ -55,8 +55,8 @@ test("clock colors use layout variables and honor explicit overrides",()=>{
  const cfg=timerSettings("detailed");
  assert.equal(timerClockColor(cfg,"ahead","Running"),"var(--ahead)");
  assert.equal(timerClockColor(cfg,"behind","Running"),"var(--behind)");
- assert.equal(timerClockColor(cfg,"neutral","NotRunning"),"var(--text)");
- assert.equal(timerClockColor(cfg,"ahead","Paused"),"var(--muted)");
+ assert.equal(timerClockColor(cfg,"neutral","NotRunning"),"var(--notRunning)");
+ assert.equal(timerClockColor(cfg,"ahead","Paused"),"var(--paused)");
  assert.equal(timerClockColor({...cfg,overrideColor:true,timerColor:"#123456"},"behind","Running"),"#123456");
 });
 test("clock changes ahead/behind within one segment and respects the main comparison",()=>{

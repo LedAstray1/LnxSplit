@@ -23,7 +23,7 @@ export function fieldVisible(f,values){return fieldEnabled({depends:f.visibleWhe
 export function timerSchema(kind,comparisons=[],size=62){
  const detailed=kind==="detailed";
  const choices=options(["current","Current Comparison"],...Array.from(new Set(["Personal Best","Best Segments",...comparisons])).map(s=>[s,s]));
- const base=[...backgroundRow("Background Color",select("backgroundMode","Background Type","plain",backgrounds),color("backgroundColor","Background Color","#202020"),color("backgroundColor2","Second Color","#303030")),
+ const base=[...backgroundRow("Background Color",select("backgroundMode","Background Type","transparent",backgrounds),color("backgroundColor","Background Color","#202020"),color("backgroundColor2","Second Color","#303030")),
  select("method","Timing Method","current",options(["current","Current Timing Method"],["RealTime","Real Time"],["GameTime","Game Time"]))];
  const main=[check("overrideColor","Override Layout Settings",false),color("timerColor","Color","#a8a8a8",{depends:["overrideColor",true]}),
  check("gradient","Show Gradient",true),...(!detailed?[check("center","Align to Center",false)]:[]),
@@ -76,7 +76,12 @@ export function comparisonDisplayLabel(name,labels){
 }
 export function timerClockColor(settings,pace,phase){
  if(settings.overrideColor)return settings.timerColor;
- if(phase==="Paused"||pace==="paused")return "var(--muted)";
+ if(phase==="Paused"||pace==="paused")return "var(--paused)";
+ if(phase==="NotRunning")return "var(--notRunning)";
+ if(pace==="personalBest")return "var(--personalBest)";
+ if(pace==="bestSegment")return "var(--bestSegment)";
+ if(pace==="aheadLosing")return "var(--aheadLosing)";
+ if(pace==="behindGaining")return "var(--behindGaining)";
  return pace==="ahead"?"var(--ahead)":pace==="behind"?"var(--behind)":"var(--text)";
 }
 export function selectedMethod(view,settings){return settings.method==="current"?view.method:settings.method;}

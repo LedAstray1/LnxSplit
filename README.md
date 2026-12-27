@@ -181,3 +181,42 @@ a positive overrun replaces the duration once the whole section is slower.
 Always Hide Subsplits remains collapsed during scrolling.
 
 Split and section comparison times include minutes even below one minute (0:35); clocks and deltas retain their own formatting. Fill controls group color swatches and the fill mode in one row, hiding unnecessary colors without discarding their values.
+
+### Comparison Time (Information)
+
+Add **Comparison Time** from the Information submenu. It displays the selected
+comparison's final time, cumulative time at the current split, or single-segment
+time. The current comparison and timing method can be followed or overridden
+per instance. Missing values appear as an em dash rather than zero. Accuracy,
+one-/two-row arrangement, background fill and independent text/time colors are
+editable live in Layout Settings, with Cancel restoring the previous layout.
+Legacy Comparison Time DLL entries are recognized and common scalar settings
+are imported; original XML is preserved.
+
+### Global Layout settings
+
+Open Edit Layout → Layout, or the Layout tab of any component's settings.
+Global Background (solid and gradients),
+window opacity, Timer / Times / Text fonts, semantic colors, separators,
+shadows and outlines are shared by components. Component color overrides
+remain independent. Comparison Time adapts its height to the global text/time
+font sizes. The timer's component height still controls the clock scale.
+Previously stored plain component backgrounds matching the old global base
+are migrated to transparent so the global background can show through;
+custom and imported fills are kept.
+
+Layout and component settings preview together and are committed only by
+the outer OK. The minimum opacity is 10% to keep the timer accessible.
+Opacity uses the same alpha-composited timer surface for preview and saved layouts, with the Tauri window and WebView background transparent. Desktop transparency, always-on-top and mouse passthrough still depend on the window manager/compositor; anti-aliasing is requested from WebKit and may
+not override system font rasterization. Common legacy global colors and
+flags are imported while original XML is retained.
+
+Use System Fonts reads the GTK system font family and offers only a style and
+point size for Timer, Times and Text. The separately saved custom font
+descriptions are restored when unchecked. Global clock font sizing scales the
+clock within its component and increases the required component height for
+larger sizes; the width still constrains the clock. Browser preview falls back
+to system-ui. The state color defaults match the sampled reference colors;
+only unchanged old defaults are migrated. Text outlines are generated outside
+the painted glyph and combined with a stronger offset shadow so neither effect
+overpaints the gradient fill.
