@@ -298,7 +298,7 @@ mod tests{
     use super::*;
     #[test]fn wasm_settings_and_timer_share_real_engine(){
         let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()}));
         let module=wat::parse_str(r#"(module
             (import "env" "timer_start" (func $start))
             ;; Regression: modern ASR modules require these host imports.
@@ -322,7 +322,7 @@ mod tests{
         let mut run=livesplit_core::Run::new();
         run.set_game_name("Example");
         for name in ["Skipped","Completed","Finish"]{run.push_segment(livesplit_core::Segment::new(name));}
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()}));
         let mut adapter=Adapter{engine,game:"Example".into(),enabled:Arc::new(AtomicBool::new(true)),last_reset:None};
         assert_eq!(adapter.segment_splitted(0),None);
         adapter.start();
@@ -334,7 +334,7 @@ mod tests{
     }
     #[test]fn variables_reach_the_timer_view(){
         let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
-        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()}));
+        let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()}));
         let mut adapter=Adapter{engine:engine.clone(),game:"Example".into(),enabled:Arc::new(AtomicBool::new(true)),last_reset:None};
         adapter.set_variable("count","3");
         assert_eq!(crate::view(&engine.lock().unwrap()).custom_variables.get("count").map(String::as_str),Some("3"));

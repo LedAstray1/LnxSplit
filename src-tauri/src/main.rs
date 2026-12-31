@@ -9,6 +9,7 @@ mod autosplitter;
 mod autosplitter_ui;
 mod memory_access;
 mod recent_splits;
+use recent_splits::HistoryKind;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::{Deserialize,Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}};
@@ -21,8 +22,15 @@ struct Engine {
     editing: bool,
     reset_pending: bool,
     path: Option<PathBuf>,
+    session: recent_splits::Session,
     shortcuts: Vec<(Shortcut, String)>,
     app_settings: app_settings::RuntimeSettings,
+}
+impl Engine {
+    fn replace_timer(&mut self, mut timer: Timer) {
+        timer.set_current_timing_method(self.timer.current_timing_method());
+        self.timer = timer;
+    }
 }
 type Shared = Arc<Mutex<Engine>>;
 
@@ -249,6 +257,15 @@ fn control(e: &mut Engine, name: &str) -> Result<(), String> {
         "reset"=>{request_reset(e);Ok(())},
         "previous_comparison"=>{app_settings::cycle_comparison(e,false);Ok(())},
         "next_comparison"=>{app_settings::cycle_comparison(e,true);Ok(())},
+        "RealTime" | "GameTime" => {
+            let mut session = e.session.clone();
+            let method = if name == "GameTime" { TimingMethod::GameTime } else { TimingMethod::RealTime };
+            session.timing_method = Some(method);
+            session.save()?;
+            e.session = session;
+            e.timer.set_current_timing_method(method);
+            Ok(())
+        }
         _=>act(&mut e.timer,name)
     }
 }
@@ -271,8 +288,6 @@ fn act(timer: &mut Timer, action: &str) -> Result<(), String> {
         "undo" => timer.undo_split(),
         "skip" => timer.skip_split(),
         "pause" => timer.toggle_pause(),
-        "RealTime" => timer.set_current_timing_method(TimingMethod::RealTime),
-        "GameTime" => timer.set_current_timing_method(TimingMethod::GameTime),
         _ => return Err("Unknown command".into()),
     }
     Ok(())
@@ -336,28 +351,48 @@ fn load_splits(engine: State<'_, Shared>, xml: String) -> Result<View, String> {
     let run = livesplit_core::run::parser::livesplit::parse(&xml).map_err(|e| format!("Invalid LSS: {e:?}"))?;
     let mut e = engine.lock().map_err(|e| e.to_string())?;
     safe_to_replace(&e)?;
-    e.timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
+    e.replace_timer(Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?);
     e.has_run = true;
     e.path = None;
-    recent_splits::remember(None);
+    e.session.remember(None);
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(result)
 }
 #[tauri::command]
-async fn open_splits(engine: State<'_, Shared>) -> Result<Option<View>, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("LiveSplit splits", &["lss"]).pick_file().await else { return Ok(None); };
-    let path = file.path().to_path_buf();
-    let timer = timer_from_file(&path)?;
-    let mut e = engine.lock().map_err(|e| e.to_string())?;
+async fn open_splits(engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<View>, String> {
+    let path = if let Some(path) = recent_path {
+        if !engine.lock().map_err(|err| err.to_string())?.session.history(HistoryKind::Splits).contains(&path) {
+            return Err("This file is no longer in the splits history.".into());
+        }
+        path
+    } else {
+        let Some(file) = rfd::AsyncFileDialog::new().add_filter("LiveSplit splits", &["lss"]).pick_file().await else { return Ok(None); };
+        file.path().to_path_buf()
+    };
+    let timer = timer_from_file(&path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+    let mut e = engine.lock().map_err(|err| err.to_string())?;
     safe_to_replace(&e)?;
-    e.timer = timer;
+    e.replace_timer(timer);
     e.has_run = true;
+    e.session.add_to_history(HistoryKind::Splits, &path);
+    e.session.remember(Some(&path));
     e.path = Some(path);
-    recent_splits::remember(e.path.as_deref());
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(Some(result))
+}
+#[tauri::command]
+async fn edit_file_history(app: tauri::AppHandle, engine: State<'_, Shared>, kind: HistoryKind) -> Result<(), String> {
+    let history = engine.lock().map_err(|err| err.to_string())?.session.history(kind).to_vec();
+    let Some(removed) = native_ui::edit_file_history(app, kind, history).await? else { return Ok(()); };
+    let mut e = engine.lock().map_err(|err| err.to_string())?;
+    let mut session = e.session.clone();
+    if session.remove_from_history(kind, &removed) {
+        session.save()?;
+        e.session = session;
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn save_splits(engine: State<'_, Shared>, save_as: bool) -> Result<Option<View>, String> {
@@ -377,8 +412,8 @@ async fn save_current_splits(engine:&Shared,save_as:bool)->Result<Option<View>,S
     let mut tmp = path.clone(); tmp.set_extension(format!("lss.{}.tmp", std::process::id()));
     std::fs::write(&tmp, xml).map_err(|err| err.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
+    e.session.remember(Some(&path));
     e.path = Some(path);
-    recent_splits::remember(e.path.as_deref());
     e.timer.mark_as_unmodified();
     Ok(Some(view(&e)))
 }
@@ -389,7 +424,7 @@ fn empty_timer()->Timer{
     Timer::new(run).expect("valid empty timer")
 }
 fn clear_loaded_run(e:&mut Engine){
-    e.timer=empty_timer();e.has_run=false;e.path=None;e.reset_pending=false;
+    e.replace_timer(empty_timer());e.has_run=false;e.path=None;e.reset_pending=false;
 }
 #[tauri::command]
 async fn close_splits(app:tauri::AppHandle,engine:State<'_,Shared>)->Result<Option<View>,String>{
@@ -416,7 +451,7 @@ async fn close_splits(app:tauri::AppHandle,engine:State<'_,Shared>)->Result<Opti
     if !result?{return Ok(None);}
     safe_to_replace(&e)?;
     clear_loaded_run(&mut e);
-    recent_splits::remember(None);
+    e.session.remember(None);
     // Invalidate asynchronous restoration and stop the current worker before
     // another run can start. Saved auto splitter settings stay intact.
     autosplitter::unload();
@@ -448,22 +483,44 @@ fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec
     let mut run = Run::new();
     run.set_game_name(game); run.set_category_name(category);
     for name in names { run.push_segment(Segment::new(name)); }
-    e.timer = Timer::new(run).map_err(|_| "Invalid run".to_string())?;
+    e.replace_timer(Timer::new(run).map_err(|_| "Invalid run".to_string())?);
     e.has_run = true;
-    e.path = None;recent_splits::remember(None);let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
+    e.path = None;e.session.remember(None);let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     autosplitter::restore(engine.inner().clone(),game);
     Ok(result)
 }
 #[tauri::command]
-async fn open_layout() -> Result<Option<String>, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layouts", &["lnxl", "lsl", "json"]).pick_file().await else { return Ok(None); };
-    if std::fs::metadata(file.path()).map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024 {
+async fn open_layout(engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<String>, String> {
+    let path = if let Some(path) = recent_path {
+        if !engine.lock().map_err(|err| err.to_string())?.session.history(HistoryKind::Layouts).contains(&path) {
+            return Err("This file is no longer in the layout history.".into());
+        }
+        path
+    } else {
+        let Some(file) = rfd::AsyncFileDialog::new().add_filter("Timer layouts", &["lnxl", "lsl", "json"]).pick_file().await else { return Ok(None); };
+        file.path().to_path_buf()
+    };
+    let layout = read_layout(&path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+    let mut e = engine.lock().map_err(|err| err.to_string())?;
+    e.session.add_to_history(HistoryKind::Layouts, &path);
+    if let Err(err) = e.session.save() {
+        eprintln!("Could not remember layout: {err}");
+    }
+    Ok(Some(layout))
+}
+
+fn read_layout(path: &std::path::Path) -> Result<String, String> {
+    if std::fs::metadata(path).map_err(|err| err.to_string())?.len() > 8 * 1024 * 1024 {
         return Err("Layout file exceeds 8 MiB.".into());
     }
-    let text = std::fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
-    let text = text.trim_start_matches('\u{feff}');
-    if text.trim_start().starts_with('<') { layout_editor::import_lsl(text).map(Some) }
-    else { Ok(Some(text.to_owned())) }
+    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if text.trim_start().starts_with('<') {
+        return layout_editor::import_lsl(text);
+    }
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
+        .map_err(|err| format!("Invalid layout: {err}"))?;
+    Ok(text.to_owned())
 }
 #[tauri::command]
 async fn save_layout(json: String) -> Result<bool, String> {
@@ -492,26 +549,32 @@ fn main() {
     let native_wayland=launch.native_wayland;
     let mut app_settings=app_settings::RuntimeSettings::new(prefs);
     app_settings.startup_warning=launch.warning.clone();
-    let (timer,path)=match recent_splits::last(){
-        Ok(Some(path))=>match timer_from_file(&path){
-            Ok(timer)=>(timer,Some(path)),
-            Err(err)=>{
-                let warning=format!("Could not reopen last splits ({}): {err}",path.display());
+    let session = recent_splits::Session::load().unwrap_or_else(|err| {
+        let text = app_settings.startup_warning.get_or_insert_with(String::new);
+        if !text.is_empty() { text.push(' '); }
+        text.push_str(&format!("Could not read last splits: {err}"));
+        recent_splits::Session::default()
+    });
+    let (mut timer, path) = if let Some(path) = &session.last {
+        match timer_from_file(path) {
+            Ok(timer) => (timer, Some(path.clone())),
+            Err(err) => {
+                let warning = format!("Could not reopen last splits ({}): {err}", path.display());
                 eprintln!("{warning}");
-                let text=app_settings.startup_warning.get_or_insert_with(String::new);
-                if !text.is_empty(){text.push(' ');}text.push_str(&warning);
-                (empty_timer(),None)
+                let text = app_settings.startup_warning.get_or_insert_with(String::new);
+                if !text.is_empty() { text.push(' '); }
+                text.push_str(&warning);
+                (empty_timer(), None)
             }
-        },
-        Ok(None)=>(empty_timer(),None),
-        Err(err)=>{
-            let text=app_settings.startup_warning.get_or_insert_with(String::new);
-            if !text.is_empty(){text.push(' ');}text.push_str(&format!("Could not read last splits: {err}"));
-            (empty_timer(),None)
         }
+    } else {
+        (empty_timer(), None)
     };
+    if let Some(method) = session.timing_method {
+        timer.set_current_timing_method(method);
+    }
     let game=path.as_ref().map(|_|timer.run().game_name().to_owned());
-    let engine = Arc::new(Mutex::new(Engine { timer, has_run: path.is_some(), editing: false, reset_pending: false, path, shortcuts: Vec::new(), app_settings }));
+    let engine = Arc::new(Mutex::new(Engine { timer, has_run: path.is_some(), editing: false, reset_pending: false, path, session, shortcuts: Vec::new(), app_settings }));
     let startup_engine=engine.clone();
     let mut builder = tauri::Builder::default().manage(engine);
     if !native_wayland {
@@ -535,7 +598,7 @@ fn main() {
         native_ui::install(app.handle())?;
         if let Some(game)=game.clone(){autosplitter::restore(startup_engine.clone(),game);}
         Ok(())
-    }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, confirm_reset, compare, load_splits, open_splits, save_splits, close_splits, edit_splits, new_run, app_settings::settings_init, app_settings::open_app_settings, app_settings::local_hotkey, native_ui::set_timer_size, open_layout, save_layout, native_ui::native_form, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::system_font])
+    }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, confirm_reset, compare, load_splits, open_splits, edit_file_history, save_splits, close_splits, edit_splits, new_run, app_settings::settings_init, app_settings::open_app_settings, app_settings::local_hotkey, native_ui::set_timer_size, open_layout, save_layout, native_ui::native_form, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::system_font])
         .build(tauri::generate_context!())
         .expect("error launching timer")
         .run(move |_,event|{if matches!(event,tauri::RunEvent::Exit){launch.finish();}});
@@ -576,6 +639,26 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
+    #[test]
+    fn changing_routes_preserves_the_selected_timing_method() {
+        let mut engine = Engine {
+            timer: empty_timer(),
+            has_run: false,
+            editing: false,
+            reset_pending: false,
+            path: None,
+            session: Default::default(),
+            shortcuts: Vec::new(),
+            app_settings: Default::default(),
+        };
+        engine.timer.set_current_timing_method(TimingMethod::GameTime);
+        let run = livesplit_core::run::parser::livesplit::parse(TEST_LSS).unwrap();
+        engine.replace_timer(Timer::new(run).unwrap());
+        assert_eq!(engine.timer.current_timing_method(), TimingMethod::GameTime);
+        clear_loaded_run(&mut engine);
+        assert_eq!(engine.timer.current_timing_method(), TimingMethod::GameTime);
+    }
+
     #[test]
     fn graph_frames_use_core_state_for_each_requested_comparison(){
         let mut run=Run::new();run.push_segment(Segment::new("Finish"));
@@ -624,7 +707,7 @@ mod tests {
     #[test]
     fn title_view_counts_completed_runs_and_extended_categories(){
         let mut run=Run::new();run.set_game_name("Example");run.set_category_name("Any%");run.push_segment(Segment::new("Finish"));
-        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()};
+        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()};
         assert_eq!(view(&e).finished_runs,0);
         assert_eq!(view(&e).extended_categories[0],"Any%");
         act(&mut e.timer,"split").unwrap();act(&mut e.timer,"split").unwrap();
@@ -636,7 +719,7 @@ mod tests {
         let mut run=Run::new();
         run.push_segment(Segment::new("A"));
         run.push_segment(Segment::new("B"));
-        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,shortcuts:Vec::new(),app_settings:Default::default()};
+        let mut e=Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()};
         control(&mut e,"split").unwrap();
         e.timer.initialize_game_time();e.timer.pause_game_time();
         e.timer.set_game_time(TimeSpan::from_seconds(8.0));

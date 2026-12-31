@@ -843,7 +843,7 @@ pub async fn open_splits_editor(app:AppHandle,engine:State<'_,Shared>)->Result<O
     e.timer.set_run(run).map_err(|_|"Invalid run.".to_string())?;
     e.timer.set_current_timing_method(method);
     if e.timer.set_current_comparison(comparison.as_str()).is_err(){let _=e.timer.set_current_comparison("Personal Best");}
-    if !e.has_run{e.path=None;crate::recent_splits::remember(None);}e.has_run=true;
+    if !e.has_run{e.path=None;e.session.remember(None);}e.has_run=true;
     let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
     crate::autosplitter::restore(engine.inner().clone(),game);
     Ok(Some(result))

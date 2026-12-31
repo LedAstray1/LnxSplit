@@ -1,9 +1,10 @@
 // Native GTK3 UI for Linux. No webview menu popup or nested menu event loop.
 use super::{view, Shared, View};
+use crate::recent_splits::{HistoryKind, Session};
 use gtk::{gdk, glib, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc};
 use tauri::{AppHandle, Emitter, Manager};
 
 thread_local! {
@@ -49,7 +50,7 @@ fn dispatch(app: &AppHandle, id: &str, value: Option<String>) {
         let _ = app.emit_to("main", "native-menu-action", payload);
     });
 }
-fn add(menu: &gtk::Menu, app: &AppHandle, label: &str, id: &str, value: Option<String>, enabled: bool, checked: Option<bool>) {
+fn add(menu: &gtk::Menu, app: &AppHandle, label: &str, id: &str, value: Option<String>, enabled: bool, checked: Option<bool>) -> gtk::MenuItem {
     let item: gtk::MenuItem = if let Some(checked) = checked {
         let item = gtk::CheckMenuItem::with_label(label);
         item.set_active(checked);
@@ -61,6 +62,7 @@ fn add(menu: &gtk::Menu, app: &AppHandle, label: &str, id: &str, value: Option<S
     item.connect_activate(move |_| dispatch(&app, &id, value.clone()));
     menu.append(&item);
     item.show();
+    item
 }
 fn sep(menu: &gtk::Menu) {
     let separator = gtk::SeparatorMenuItem::new();
@@ -79,18 +81,41 @@ fn sep(menu: &gtk::Menu) {
     }
     separator.show();
 }
-fn branch(menu: &gtk::Menu, label: &str) -> gtk::Menu {
+fn branch(menu: &gtk::Menu, label: &str, enabled: bool) -> gtk::Menu {
     let parent = gtk::MenuItem::with_label(label);
+    parent.set_sensitive(enabled);
     let child = gtk::Menu::new();
     parent.set_submenu(Some(&child));
     menu.append(&parent);
     parent.show();
     child
 }
-fn build_menu(app: &AppHandle, v: &View) -> gtk::Menu {
+fn file_menu(menu: &gtk::Menu, app: &AppHandle, session: &Session, kind: HistoryKind, enabled: bool) {
+    let (label, open_action, history_kind) = match kind {
+        HistoryKind::Splits => ("Open Splits", "open_splits", "splits"),
+        HistoryKind::Layouts => ("Open Layout", "open_layout", "layouts"),
+    };
+    let open = branch(menu, label, enabled);
+    let history = session.history(kind);
+    for path in history {
+        let Some(value) = path.to_str() else { continue; };
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(value);
+        let duplicates = history.iter().filter(|entry| entry.file_name() == path.file_name()).count() > 1;
+        let label = if duplicates { value } else { name };
+        let item = add(&open, app, label, open_action, Some(value.to_owned()), true, None);
+        item.set_tooltip_text(Some(value));
+    }
+    if !open.children().is_empty() { sep(&open); }
+    add(&open, app, "From file…", open_action, None, true, None);
+    if matches!(kind, HistoryKind::Layouts) {
+        add(&open, app, "Default", "default_layout", None, true, None);
+    }
+    add(&open, app, "Edit history…", "edit_file_history", Some(history_kind.into()), true, None);
+}
+fn build_menu(app: &AppHandle, v: &View, session: &Session) -> gtk::Menu {
     let menu = gtk::Menu::new();
     let active = v.phase != "NotRunning";
-    let control = branch(&menu, "Control");
+    let control = branch(&menu, "Control", true);
     for (label, id, enabled) in [
         ("Start / Split", "split", true),
         ("Reset", "reset", active),
@@ -98,21 +123,21 @@ fn build_menu(app: &AppHandle, v: &View) -> gtk::Menu {
         ("Undo Split", "undo", v.index.unwrap_or(0) > 0),
         ("Skip Split", "skip", active && v.index.unwrap_or(0) < v.rows.len().saturating_sub(1)),
     ] { add(&control, app, label, "action", Some(id.into()), enabled, None); }
-    let comparison = branch(&menu, "Compare Against");
+    let comparison = branch(&menu, "Compare Against", true);
     for name in &v.active_comparisons { add(&comparison, app, name, "compare", Some(name.clone()), true, Some(name == &v.comparison)); }
-    let timing = branch(&menu, "Timing Method");
+    let timing = branch(&menu, "Timing Method", true);
     for (label, method) in [("Real Time", "RealTime"), ("Game Time", "GameTime")] {
         add(&timing, app, label, "action", Some(method.into()), true, Some(v.method == method));
     }
     sep(&menu);
     add(&menu, app, "Edit Splits…", "edit_splits", None, !active, None);
-    add(&menu, app, "Open Splits…", "open_splits", None, !active, None);
+    file_menu(&menu, app, session, HistoryKind::Splits, !active);
     add(&menu, app, "Save Splits", "save_splits", None, v.has_run, None);
     add(&menu, app, "Save Splits As…", "save_splits_as", None, v.has_run, None);
     add(&menu, app, "Close Splits", "close_splits", None, v.has_run && !active, None);
     sep(&menu);
     add(&menu, app, "Edit Layout…", "edit_layout", None, true, None);
-    add(&menu, app, "Open Layout…", "open_layout", None, true, None);
+    file_menu(&menu, app, session, HistoryKind::Layouts, true);
     add(&menu, app, "Save Layout…", "save_layout", None, true, None);
     sep(&menu);
     add(&menu, app, "Settings…", "settings", None, true, None);
@@ -126,8 +151,11 @@ fn prepare_popup(app: &AppHandle) -> Option<gtk::Menu> {
     if FORM_OPEN.with(Cell::get) { return None; }
     close_menu();
     let state = app.state::<Shared>();
-    let snapshot = match state.lock() { Ok(engine) => view(&engine), Err(_) => return None };
-    let menu = build_menu(app, &snapshot);
+    let (snapshot, session) = match state.lock() {
+        Ok(engine) => (view(&engine), engine.session.clone()),
+        Err(_) => return None,
+    };
+    let menu = build_menu(app, &snapshot, &session);
     menu.connect_deactivate(|m| forget_menu(m));
     menu.connect_hide(|m| forget_menu(m));
     menu.connect_grab_broken_event(|m, event| {
@@ -312,6 +340,119 @@ pub async fn native_form(app: AppHandle, title: String, fields: Vec<Field>, rese
         make_form(&parent,&title,fields,reset,send);
     }).map_err(|e|e.to_string())?;
     receive.await.map_err(|_|"Native dialog closed unexpectedly".into())
+}
+
+
+pub(crate) async fn edit_file_history(app: AppHandle, kind: HistoryKind, history: Vec<PathBuf>) -> Result<Option<Vec<PathBuf>>, String> {
+    let (send, receive) = futures_channel::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else { let _ = send.send(None); return; };
+        let Ok(parent) = window.gtk_window() else { let _ = send.send(None); return; };
+        if !begin_modal_editor() { let _ = send.send(None); return; }
+
+        let dialog = gtk::Dialog::with_buttons(
+            Some("Edit History"), Some(&parent),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            &[("Cancel", gtk::ResponseType::Cancel), ("OK", gtk::ResponseType::Ok)],
+        );
+        dialog.set_default_size(540, 270);
+        dialog.set_default_response(gtk::ResponseType::Ok);
+        let content = dialog.content_area();
+        content.set_border_width(12);
+        content.set_spacing(8);
+
+        let store = gtk::ListStore::new(&[String::static_type(), u32::static_type()]);
+        for (index, path) in history.iter().enumerate() {
+            let row = store.append();
+            let display_path = path.to_string_lossy();
+            store.set_value(&row, 0, &display_path.as_ref().to_value());
+            store.set_value(&row, 1, &(index as u32).to_value());
+        }
+        let tree = gtk::TreeView::with_model(&store);
+        tree.set_headers_visible(false);
+        tree.set_enable_search(false);
+        tree.set_tooltip_column(0);
+        let selection = tree.selection();
+        selection.set_mode(gtk::SelectionMode::Multiple);
+
+        let text = gtk::CellRendererText::new();
+        text.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        text.set_xpad(8);
+        text.set_ypad(5);
+        let column = gtk::TreeViewColumn::new();
+        gtk::prelude::TreeViewColumnExt::pack_start(&column, &text, true);
+        gtk::prelude::TreeViewColumnExt::add_attribute(&column, &text, "text", 0);
+        tree.append_column(&column);
+
+        let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        scroll.set_shadow_type(gtk::ShadowType::In);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.add(&tree);
+
+        let placeholder = label(match kind {
+            HistoryKind::Splits => "No recent splits",
+            HistoryKind::Layouts => "No recent layouts",
+        });
+        placeholder.set_margin_start(8);
+        placeholder.set_margin_top(8);
+        placeholder.set_halign(gtk::Align::Start);
+        placeholder.set_valign(gtk::Align::Start);
+        let panel = gtk::Overlay::new();
+        panel.add(&scroll);
+        panel.add_overlay(&placeholder);
+        panel.set_overlay_pass_through(&placeholder, true);
+        placeholder.set_no_show_all(true);
+        placeholder.set_visible(history.is_empty());
+        content.pack_start(&panel, true, true, 0);
+
+        let remove = gtk::Button::with_label("Remove Selected");
+        remove.set_sensitive(false);
+        remove.set_halign(gtk::Align::End);
+        content.pack_start(&remove, false, false, 0);
+        selection.connect_changed({
+            let remove = remove.downgrade();
+            move |selection| {
+                if let Some(remove) = remove.upgrade() {
+                    remove.set_sensitive(selection.count_selected_rows() > 0);
+                }
+            }
+        });
+
+        let removed = Rc::new(RefCell::new(Vec::new()));
+        remove.connect_clicked({
+            let removed = removed.clone();
+            move |_| {
+                let (paths, _) = selection.selected_rows();
+                // Remove from the bottom so earlier tree paths keep their row indices.
+                for path in paths.iter().rev() {
+                    let Some(row) = store.iter(path) else { continue; };
+                    let index = store.value(&row, 1).get::<u32>().expect("history row index");
+                    removed.borrow_mut().push(history[index as usize].clone());
+                    store.remove(&row);
+                }
+                placeholder.set_visible(store.iter_first().is_none());
+            }
+        });
+
+        let sender = Rc::new(RefCell::new(Some(send)));
+        let response_sender = sender.clone();
+        dialog.connect_response(move |dialog, response| {
+            let removed = (response == gtk::ResponseType::Ok)
+                .then(|| std::mem::take(&mut *removed.borrow_mut()));
+            if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(removed); }
+            dialog.hide();
+            let dialog = dialog.clone();
+            glib::idle_add_local_once(move || unsafe { dialog.destroy() });
+        });
+        dialog.connect_destroy(move |_| {
+            finish_modal_editor();
+            if let Some(send) = sender.borrow_mut().take() { let _ = send.send(None); }
+        });
+        dialog.show_all();
+        dialog.present();
+    }).map_err(|err| err.to_string())?;
+    receive.await.map_err(|_| "History editor closed unexpectedly.".into())
 }
 
 

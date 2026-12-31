@@ -621,7 +621,7 @@ function menuModel(){
  branch("Compare Against",(view?.activeComparisons||view?.comparisons||[]).map(c=>item(c,()=>perform("compare",{name:c}),"",false,c===view?.comparison))),
  branch("Timing Method",["RealTime","GameTime"].map(m=>item(m==="RealTime"?"Real Time":"Game Time",()=>action(m),"",false,view?.method===m))),sep,
  item("Edit Splits…",()=>editRun(!view?.hasRun),"",active),item("Open Splits…",openSplits,"",active),item("Save Splits",()=>perform("save_splits",{saveAs:false}),"",!native||!view?.hasRun),item("Save Splits As…",()=>perform("save_splits",{saveAs:true}),"",!native||!view?.hasRun),item("Close Splits",()=>perform("close_splits"),"",active||!view?.hasRun),sep,
- item("Edit Layout…",editLayout),item("Open Layout…",openLayout),item("Save Layout…",saveLayout),sep,
+ item("Edit Layout…",editLayout),branch("Open Layout",[item("From file…",openLayout),item("Default",resetLayout)]),item("Save Layout…",saveLayout),sep,
  item("Settings…",editSettings),item("Exit",()=>win.close(),"",!native),
  ...(!native?[sep,item("Browser preview — demo",()=>notify("This preview uses a demo engine. Desktop timing is provided by livesplit-core."))]:[])
  ];
@@ -633,12 +633,14 @@ async function handleNativeMenu({id,value}){
    case "action":return action(value);
    case "compare":return perform("compare",{name:value});
    case "edit_splits":return editRun(!view?.hasRun);
-   case "open_splits":return openSplits();
+   case "open_splits":return openSplits(value);
+   case "edit_file_history":return editFileHistory(value);
    case "save_splits":return perform("save_splits",{saveAs:false});
    case "save_splits_as":return perform("save_splits",{saveAs:true});
    case "close_splits":return perform("close_splits");
    case "edit_layout":return editLayout();
-   case "open_layout":return openLayout();
+   case "open_layout":return openLayout(value);
+   case "default_layout":return resetLayout();
    case "save_layout":return saveLayout();
    case "settings":return editSettings();
    case "exit":return win.close();
@@ -731,7 +733,15 @@ async function editRun(fresh){
  const game=input("text",fresh?"":view.game),category=input("text",fresh?"":view.category);const names=document.createElement("textarea");names.value=fresh?"Finish":view.rows.map(r=>r.name).join("\n");names.required=true;const [replaceLabel,replace]=check("Replace route and start with empty history",false);
  dialog(title,[field("Game",game),field("Category",category),field("Splits — one per line",names),...(!fresh?[replaceLabel,paragraph("Renaming keeps history. Save your old splits before replacing the route.")]:[])],()=>perform(fresh||replace.checked?"new_run":"edit_splits",{game:game.value,category:category.value,names:names.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean)}));
 }
-async function openSplits(){if(native){await perform("open_splits");}else{$("file").click();}}
+async function openSplits(recentPath=null){
+ if(native){await perform("open_splits",{recentPath});}else{$("file").click();}
+}
+async function editFileHistory(kind){
+ if(nativeEditorOpen||resetDialogOpen)return;
+ nativeEditorOpen=true;syncMouse();
+ try{await perform("edit_file_history",{kind});}
+ finally{nativeEditorOpen=false;syncMouse();}
+}
 $("file").onchange=async()=>{try{const f=$("file").files[0];if(!f)return;const doc=new DOMParser().parseFromString(await f.text(),"application/xml");if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="Run")throw Error("Not a valid LSS file.");const nodes=[...doc.querySelectorAll("Segments > Segment")];preview.newRun(doc.querySelector("GameName")?.textContent||"",doc.querySelector("CategoryName")?.textContent||"",nodes.map(n=>n.querySelector("Name")?.textContent||""));preview.historyPlaytime=previewHistoryPlaytime(doc,parseTime);preview.customVariables=Object.fromEntries([...doc.querySelectorAll("Metadata > CustomVariables > Variable")].map(n=>[n.getAttribute("name"),n.textContent]).filter(([name])=>name!==null));preview.metadata={region:doc.querySelector("Metadata > Region")?.textContent||"",platform:doc.querySelector("Metadata > Platform")?.textContent||"",usesEmulator:/^true$/i.test(doc.querySelector("Metadata > Platform")?.getAttribute("usesEmulator")||""),variables:Object.fromEntries([...doc.querySelectorAll("Metadata > Variables > Variable")].map(n=>[n.getAttribute("name"),n.textContent]).filter(([k])=>k!==null))};preview.finishedRuns=[...doc.querySelectorAll("AttemptHistory > Attempt")].filter(n=>["RealTime","GameTime"].some(t=>parseTime(n.querySelector(t)?.textContent)!=null)).length;preview.gameIcon=previewGameIcon(doc.querySelector("GameIcon")?.textContent);preview.attempts=Number(doc.querySelector("AttemptCount")?.textContent)||0;preview.offset=parseTime(doc.querySelector("Offset")?.textContent)||0;preview.elapsed=preview.offset;nodes.forEach((n,i)=>{const pb=n.querySelector('SplitTime[name="Personal Best"]');preview.rows[i].target=parseTime(pb?.querySelector("RealTime")?.textContent);preview.rows[i].gameTarget=parseTime(pb?.querySelector("GameTime")?.textContent);preview.rows[i].best=parseTime(n.querySelector("BestSegmentTime > RealTime")?.textContent);preview.rows[i].gameBest=parseTime(n.querySelector("BestSegmentTime > GameTime")?.textContent);});render(preview.state());}catch(e){notify(e);}finally{$("file").value="";}};
 function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
  const panel=document.createElement("dialog");panel.className="timer-settings-preview";const form=document.createElement("form");form.method="dialog";
@@ -898,13 +908,31 @@ async function saveLayout(){
  const blob=new Blob([json],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");
  a.href=url;a.download="layout."+LAYOUT_EXTENSION;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function applySelectedLayout(layout){
+ settings=layout;
+ lastRunWidth=settings.layoutWidth??lastRunWidth;
+ applyLayout();
+ syncRunHeight(false,settings.layoutWidth);
+}
+function resetLayout(){
+ if(nativeEditorOpen||resetDialogOpen||busy||$("editor").open)return;
+ applySelectedLayout(normalizeLayout());
+}
 function importLayout(json){
  const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
- settings=normalizeLayout(parsed);lastRunWidth=settings.layoutWidth??lastRunWidth;applyLayout();syncRunHeight(false,settings.layoutWidth);
+ applySelectedLayout(normalizeLayout(parsed));
  if(parsed.legacy?.format==="lsl"){const n=settings.components.filter(c=>!supported(c)).length;notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));}
 }
-async function openLayout(){if(native){const json=await invoke("open_layout");if(json!=null)importLayout(json);}else $("layout-file").click();}
+async function openLayout(recentPath=null){
+ if(!native){$("layout-file").click();return;}
+ if(nativeEditorOpen||resetDialogOpen||busy)return;
+ nativeEditorOpen=true;syncMouse();
+ let json;
+ try{json=await invoke("open_layout",{recentPath});}
+ finally{nativeEditorOpen=false;syncMouse();}
+ if(json!=null)importLayout(json);
+}
 $("layout-file").onchange=async()=>{try{const f=$("layout-file").files[0];if(f){importLayout(await f.text());}}catch(e){notify(e);}finally{$("layout-file").value="";}};
 function applyAppStatus(result){
  if(!result)return;
