@@ -33,7 +33,18 @@ let mounted=[],mountKey="",layoutSessionId=0;
 let ignoredMouse=false,mouseUnsupported=false;
 let appPrefs=defaultPreferences(),globalKeys=false,settingsReady=!native;
 let systemFontFamily="system-ui";
-try{settings=normalizeLayout(JSON.parse(localStorage.getItem("layout-v1")||"{}"));}catch{}
+let layoutPath=null;
+try{
+ const cached=JSON.parse(localStorage.getItem("layout-v1")||"{}");
+ settings=normalizeLayout(cached);
+ if(typeof cached?.layoutPath==="string")layoutPath=cached.layoutPath;
+}catch{}
+let savedLayout=serializeLayout(settings);
+try{
+ const snapshot=localStorage.getItem("layout-saved-v1");
+ if(snapshot)savedLayout=serializeLayout(normalizeLayout(JSON.parse(snapshot)));
+ else localStorage.setItem("layout-saved-v1",savedLayout);
+}catch{}
 function notify(message){$("notice").textContent=String(message);$("notice").hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").hidden=true,5500);}
 function refitWorldRecord(m){
  const label=m.el.querySelector(".lc-world-record-label"),author=m.el.querySelector(".lc-world-record-author");
@@ -213,7 +224,7 @@ function applyLayout(persist=true){
  el.style.opacity=String(layoutOpacity(settings,opaqueWindow));
  applyVisibility();if(view){render(view);syncRunHeight();}
  syncMouse();
- if(persist)try{localStorage.setItem("layout-v1",JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k])=>k!=="alwaysOnTop"))));}catch(e){notify("Could not save Layout: "+e);}
+ if(persist)try{persistLayoutDraft();}catch(e){notify("Could not save Layout: "+e);}
 }
 async function refreshSystemFont(){
  if(!native||nativeEditorOpen)return;
@@ -738,7 +749,7 @@ function menuModel(){
  branch("Timing Method",["RealTime","GameTime"].map(m=>item(m==="RealTime"?"Real Time":"Game Time",()=>action(m),"",false,view?.method===m))),sep,
  item("Edit Splits…",()=>editRun(!view?.hasRun),"",active),item("Open Splits…",openSplits,"",active),item("Save Splits",()=>perform("save_splits",{saveAs:false}),"",!native||!view?.hasRun),item("Save Splits As…",()=>perform("save_splits",{saveAs:true}),"",!native||!view?.hasRun),item("Close Splits",()=>perform("close_splits"),"",active||!view?.hasRun),sep,
  item("Edit Layout…",editLayout),branch("Open Layout",[item("From file…",openLayout),item("Default",resetLayout)]),item("Save Layout…",saveLayout),sep,
- item("Settings…",editSettings),item("Exit",()=>win.close(),"",!native),
+ item("Settings…",editSettings),item("Exit",requestQuit,"",!native),
  ...(!native?[sep,item("Browser preview — demo",()=>notify("This preview uses a demo engine. Desktop timing is provided by livesplit-core."))]:[])
  ];
 }
@@ -757,9 +768,10 @@ async function handleNativeMenu({id,value}){
    case "edit_layout":return editLayout();
    case "open_layout":return openLayout(value);
    case "default_layout":return resetLayout();
-   case "save_layout":return saveLayout();
+   case "save_layout":return documentChangeBlocked()?undefined:saveLayout();
+   case "save_layout_as":return documentChangeBlocked()?undefined:saveLayout(true);
    case "settings":return editSettings();
-   case "exit":return win.close();
+   case "exit":return requestQuit();
  }
 }
 if(native)window.__TAURI__.event.listen("native-menu-action",e=>{Promise.resolve(handleNativeMenu(e.payload)).catch(notify);}).catch(notify);
@@ -969,7 +981,12 @@ async function editLayout(){
      // queued event from a closed editor or an earlier draft.
      unlisten=await window.__TAURI__.event.listen("layout-preview",e=>edit.accept(e.payload));
      const schema=kind=>timerSchema(kind,view?.comparisons,original.timerSize).map(g=>({...g,fields:g.fields.map(f=>f.key==="backgroundColor"?{...f,value:original.base}:f)}));
-     const result=await invoke("open_layout_editor",{session,defaultLayout:defaultLayoutDraft(),components:original.components,global:{...globalLayoutSettings(original),...layoutGeometry(original),...(view?.hasRun?{layoutWidth:Math.round(window.innerWidth)}:{})},currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(opaqueWindow),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,screenWidth:window.screen?.availWidth||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.round(m.el.offsetHeight/displayScale())]))}});
+     const editorWidth=view?.hasRun?Math.round(window.innerWidth):undefined;
+     const result=await invoke("open_layout_editor",{session,defaultLayout:defaultLayoutDraft(),components:original.components,global:{...globalLayoutSettings(original),...layoutGeometry(original),...(editorWidth!=null?{layoutWidth:editorWidth}:{})},currentComparison:view?.comparison??"Personal Best",schemas:{layout:globalLayoutSchema(opaqueWindow),title:titleSchema(original),text:textSchema(original),sum:sumOfBestSchema(original),totalPlaytime:totalPlaytimeSchema(original),worldRecord:worldRecordSchema(original),graph:graphSchema(view?.comparisons),runPrediction:runPredictionSchema(view?.comparisons,original),previous:previousSegmentSchema(view?.comparisons,original),possibleTimeSave:possibleTimeSaveSchema(view?.comparisons,original),delta:deltaSchema(view?.comparisons,original),currentComparison:currentComparisonSchema(original),comparisonTime:comparisonTimeSchema(view?.comparisons,original),timer:schema("timer"),detailed:schema("detailed"),splits:splitsSchema(view?.comparisons,original),subsplits:splitsSchema(view?.comparisons,original,"subsplits")},geometry:{enabled:!!view?.hasRun,screenHeight:window.screen?.availHeight||0,screenWidth:window.screen?.availWidth||0,title:{hasIcon:view?.gameIconId!=null||!!view?.gameIcon,categories:(view?.extendedCategories??Array(8).fill(view?.category||"")).map(Boolean)},heights:Object.fromEntries(mounted.filter(m=>!isSplitList(m.kind)).map(m=>[m.kind,Math.round(m.el.offsetHeight/displayScale())]))}});
+     // A measured window width is only a preview fallback for a layout without a stored width.
+     if(result?.global&&original.layoutWidth==null&&result.global.layoutWidth===editorWidth){
+       result.global.layoutWidth=null;
+     }
      committed=Array.isArray(result?.components);edit.finish(result);
    }finally{edit.finish();unlisten?.();nativeEditorOpen=false;syncMouse();refreshSystemFont();}
    if(committed){lastRunWidth=settings.layoutWidth??lastRunWidth;syncRunHeight(false,settings.layoutWidth);}
@@ -1018,38 +1035,122 @@ async function editLayout(){
  draw();dialog("Layout Editor",[grid,footer],()=>{edit.finish({components:draft,global:outerGlobal});return true;});
  $("editor").addEventListener("close",()=>edit.finish(),{once:true});
 }
-async function saveLayout(){
+function persistLayoutDraft(layout=settings){
+ const {alwaysOnTop,...data}=layout;
+ localStorage.setItem("layout-v1",JSON.stringify({...data,layoutPath}));
+}
+function markLayoutSaved(json=serializeLayout(settings)){
+ savedLayout=json;
+ try{localStorage.setItem("layout-saved-v1",json);}catch(e){notify("Could not remember saved layout: "+e);}
+}
+function canonicalLayoutJson(json){
+ return JSON.stringify(JSON.parse(json),(_key,value)=>value&&typeof value==="object"&&!Array.isArray(value)
+   ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
+}
+function layoutIsDirty(){return canonicalLayoutJson(serializeLayout(settings))!==canonicalLayoutJson(savedLayout);}
+async function saveLayout(saveAs=false){
  const json=serializeLayout(settings);
- if(native){if(await invoke("save_layout",{json}))notify("Layout saved");return;}
+ if(native){
+   const wasOpen=nativeEditorOpen;
+   nativeEditorOpen=true;syncMouse();
+   try{
+     const saved=await invoke("save_layout",{json,expectedPath:layoutPath,saveAs});
+     if(!saved)return false;
+     layoutPath=saved.savePath;
+     markLayoutSaved(json);
+     try{persistLayoutDraft();}catch(e){notify("Could not remember layout path: "+e);return true;}
+     notify("Layout saved");
+     return true;
+   }finally{nativeEditorOpen=wasOpen;syncMouse();}
+ }
  const blob=new Blob([json],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");
  a.href=url;a.download="layout."+LAYOUT_EXTENSION;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ markLayoutSaved(json);
+ return true;
 }
-function applySelectedLayout(layout){
+async function confirmLayoutChange(){
+ if(!layoutIsDirty())return true;
+ let choice;
+ if(native)choice=await invoke("save_layout_question");
+ else{
+   const dialog=$("save-layout-question");
+   dialog.returnValue="cancel";
+   choice=await new Promise(resolve=>{
+     dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true});
+     dialog.showModal();
+   });
+ }
+ if(choice==="save")return saveLayout();
+ return choice==="discard";
+}
+function applySelectedLayout({layout,savePath=null}){
  settings=layout;
+ layoutPath=savePath;
+ markLayoutSaved();
  lastRunWidth=settings.layoutWidth??lastRunWidth;
  applyLayout();
  syncRunHeight(false,settings.layoutWidth);
 }
-function resetLayout(){
- if(nativeEditorOpen||resetDialogOpen||busy||$("editor").open)return;
- applySelectedLayout(normalizeLayout());
+function documentChangeBlocked(){
+ return nativeEditorOpen||resetDialogOpen||busy||$("editor").open;
 }
-function importLayout(json){
+async function withLayoutConfirmation(change){
+ if(documentChangeBlocked())return;
+ nativeEditorOpen=true;syncMouse();
+ let next;
+ try{
+   if(!await confirmLayoutChange())return;
+   next=await change();
+ }finally{nativeEditorOpen=false;syncMouse();}
+ if(next){applySelectedLayout(next);reportLegacyLayout();}
+}
+async function resetLayout(){
+ await withLayoutConfirmation(()=>({layout:normalizeLayout()}));
+}
+function parseLayoutFile(json){
  const parsed=json.trimStart().startsWith("<")?parseLegacyLayout(json):JSON.parse(json);
  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid layout.");
- applySelectedLayout(normalizeLayout(parsed));
- if(parsed.legacy?.format==="lsl"){const n=settings.components.filter(c=>!supported(c)).length;notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));}
+ return normalizeLayout(parsed);
+}
+function reportLegacyLayout(){
+ if(settings.legacy?.format==="lsl"){
+   const n=settings.components.filter(c=>!supported(c)).length;
+   notify("LiveSplit layout imported. Original settings kept; vertical layout used."+(n?" "+n+" unsupported component(s) retained.":""));
+ }
 }
 async function openLayout(recentPath=null){
- if(!native){$("layout-file").click();return;}
- if(nativeEditorOpen||resetDialogOpen||busy)return;
- nativeEditorOpen=true;syncMouse();
- let json;
- try{json=await invoke("open_layout",{recentPath});}
- finally{nativeEditorOpen=false;syncMouse();}
- if(json!=null)importLayout(json);
+ if(!native){if(!documentChangeBlocked())$("layout-file").click();return;}
+ await withLayoutConfirmation(async()=>{
+   const opened=await invoke("open_layout",{recentPath});
+   return opened?{layout:parseLayoutFile(opened.json),savePath:opened.savePath}:null;
+ });
 }
-$("layout-file").onchange=async()=>{try{const f=$("layout-file").files[0];if(f){importLayout(await f.text());}}catch(e){notify(e);}finally{$("layout-file").value="";}};
+$("layout-file").onchange=async()=>{
+ try{
+   const f=$("layout-file").files[0];
+   if(f)await withLayoutConfirmation(async()=>({layout:parseLayoutFile(await f.text())}));
+ }catch(e){notify(e);}
+ finally{$("layout-file").value="";}
+};
+async function requestQuit(){
+ if(!native||documentChangeBlocked())return;
+ nativeEditorOpen=true;syncMouse();
+ try{
+   if(!await confirmLayoutChange()||!await invoke("confirm_quit"))return;
+   // Restore the saved copy only after both confirmations have accepted exit.
+   const discardLayout=layoutIsDirty();
+   const draft=discardLayout?localStorage.getItem("layout-v1"):null;
+   if(discardLayout)persistLayoutDraft(JSON.parse(savedLayout));
+   try{await invoke("quit");}
+   catch(e){
+     if(discardLayout){
+       if(draft==null)localStorage.removeItem("layout-v1");
+       else localStorage.setItem("layout-v1",draft);
+     }
+     throw e;
+   }
+ }finally{nativeEditorOpen=false;syncMouse();}
+}
 function applyAppStatus(result){
  if(!result)return;
  appPrefs=result.prefs??appPrefs;globalKeys=!!result.globalActive;
@@ -1082,7 +1183,12 @@ async function editSettings(){
  });
 }
 applyLayout();refreshSystemFont();
-if(native)window.__TAURI__.event.listen("settings-warning",e=>notify(e.payload)).catch(notify);
+if(native){
+ window.__TAURI__.event.listen("settings-warning",e=>notify(e.payload)).catch(notify);
+ window.__TAURI__.event.listen("request-quit",()=>requestQuit().catch(notify)).catch(notify);
+}else window.addEventListener("beforeunload",event=>{
+ if(layoutIsDirty()){event.preventDefault();event.returnValue=true;}
+});
 if(native)invoke("settings_init",{legacyTop:!!settings.alwaysOnTop}).then(applyAppStatus).catch(notify).finally(()=>settingsReady=true);
 async function pollLoop(){await refresh();setTimeout(pollLoop,refreshInterval(appPrefs.refreshRate));}
 pollLoop();

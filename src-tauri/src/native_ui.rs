@@ -138,7 +138,8 @@ fn build_menu(app: &AppHandle, v: &View, session: &Session) -> gtk::Menu {
     sep(&menu);
     add(&menu, app, "Edit Layout…", "edit_layout", None, true, None);
     file_menu(&menu, app, session, HistoryKind::Layouts, true);
-    add(&menu, app, "Save Layout…", "save_layout", None, true, None);
+    add(&menu, app, "Save Layout", "save_layout", None, true, None);
+    add(&menu, app, "Save Layout As…", "save_layout_as", None, true, None);
     sep(&menu);
     add(&menu, app, "Settings…", "settings", None, true, None);
     add(&menu, app, "Exit", "exit", None, true, None);
@@ -472,9 +473,21 @@ mod popup_tests {
 pub(crate) async fn reset_question(app: AppHandle) -> Result<Option<crate::ResetChoice>, String> {
     timer_question(app,"Update Times?","You have beaten some of your best times.\nDo you want to update them?","Yes","No").await
 }
-pub(crate) async fn close_splits_question(app:AppHandle)->Result<Option<crate::ResetChoice>,String>{
-    timer_question(app,"Close Splits?","Save changes to the splits before closing?","Save","Don't Save").await
+pub(crate) async fn save_splits_question(app: AppHandle) -> Result<Option<crate::ResetChoice>, String> {
+    timer_question(app, "Save Splits?", "Your splits have unsaved changes.\nDo you want to save them now?", "Yes", "No").await
 }
+
+#[tauri::command]
+pub async fn save_layout_question(app: AppHandle) -> Result<Option<&'static str>, String> {
+    Ok(timer_question(app, "Save Layout?", "Your layout has unsaved changes.\nDo you want to save it now?", "Yes", "No").await?.map(|choice| {
+        match choice {
+            crate::ResetChoice::Yes => "save",
+            crate::ResetChoice::No => "discard",
+            crate::ResetChoice::Cancel => "cancel",
+        }
+    }))
+}
+
 async fn timer_question(app:AppHandle,title:&'static str,message:&'static str,yes:&'static str,no:&'static str)->Result<Option<crate::ResetChoice>,String>{
     use crate::ResetChoice;
     let (send, receive) = futures_channel::oneshot::channel();
@@ -501,10 +514,14 @@ async fn timer_question(app:AppHandle,title:&'static str,message:&'static str,ye
                 gtk::ResponseType::No => ResetChoice::No,
                 _ => ResetChoice::Cancel,
             };
-            if let Some(send) = response_sender.borrow_mut().take() { let _ = send.send(Some(choice)); }
+            let response = response_sender.borrow_mut().take();
             d.hide();
             let d = d.clone();
-            glib::idle_add_local_once(move || unsafe { d.destroy() });
+            glib::idle_add_local_once(move || {
+                // Release the modal slot before the next warning or file chooser.
+                unsafe { d.destroy() };
+                if let Some(send) = response { let _ = send.send(Some(choice)); }
+            });
         });
         dialog.connect_destroy(move |_| {
             finish_modal_editor();

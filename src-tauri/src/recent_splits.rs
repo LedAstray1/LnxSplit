@@ -15,6 +15,7 @@ pub enum HistoryKind {
 #[serde(default, rename_all = "camelCase")]
 pub struct Session {
     pub last: Option<PathBuf>,
+    pub layout_path: Option<PathBuf>,
     history: Vec<PathBuf>,
     layout_history: Vec<PathBuf>,
     pub timing_method: Option<TimingMethod>,
@@ -143,6 +144,7 @@ mod tests {
 
         let layout = dir.join("Minimal.lnxl");
         session.add_to_history(HistoryKind::Layouts, &layout);
+        session.layout_path = Some(layout.clone());
         session.last = None;
         session.timing_method = Some(TimingMethod::GameTime);
         session.write_to(&config).unwrap();
@@ -150,7 +152,9 @@ mod tests {
         assert!(restored.last.is_none());
         assert_eq!(restored.history, [route.clone()]);
         assert_eq!(restored.history(HistoryKind::Layouts), &[layout.clone()]);
-        assert!(restored.remove_from_history(HistoryKind::Layouts, &[layout]));
+        assert_eq!(restored.layout_path.as_ref(), Some(&layout));
+        assert!(restored.remove_from_history(HistoryKind::Layouts, &[layout.clone()]));
+        assert_eq!(restored.layout_path, Some(layout));
         assert!(restored.history(HistoryKind::Layouts).is_empty());
         assert_eq!(restored.history(HistoryKind::Splits), &[route]);
         assert_eq!(restored.timing_method, Some(TimingMethod::GameTime));

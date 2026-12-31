@@ -13,7 +13,7 @@ use recent_splits::HistoryKind;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::{Deserialize,Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}};
-use tauri::State;
+use tauri::{Emitter, State};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 struct Engine {
@@ -30,6 +30,12 @@ impl Engine {
     fn replace_timer(&mut self, mut timer: Timer) {
         timer.set_current_timing_method(self.timer.current_timing_method());
         self.timer = timer;
+    }
+
+    fn splits_have_unsaved_changes(&self) -> bool {
+        self.has_run && (self.path.is_none()
+            || self.timer.run().has_been_modified()
+            || self.timer.current_phase() != TimerPhase::NotRunning)
     }
 }
 type Shared = Arc<Mutex<Engine>>;
@@ -346,21 +352,65 @@ fn safe_to_replace(e: &Engine) -> Result<(), String> {
         Err("Reset the current attempt before changing splits.".into())
     } else { Ok(()) }
 }
-#[tauri::command]
-fn load_splits(engine: State<'_, Shared>, xml: String) -> Result<View, String> {
-    let run = livesplit_core::run::parser::livesplit::parse(&xml).map_err(|e| format!("Invalid LSS: {e:?}"))?;
-    let mut e = engine.lock().map_err(|e| e.to_string())?;
-    safe_to_replace(&e)?;
-    e.replace_timer(Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?);
-    e.has_run = true;
-    e.path = None;
-    e.session.remember(None);
-    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
-    autosplitter::restore(engine.inner().clone(),game);
-    Ok(result)
+// Hold off hotkeys and auto splitters until the caller saves, cancels, or
+// replaces the run. Keep the mutex free while the dialog is open.
+struct SplitsSaveGuard<'a>(&'a Shared);
+
+impl<'a> SplitsSaveGuard<'a> {
+    fn begin(engine: &'a Shared, replacing: bool) -> Result<Self, String> {
+        let mut e = engine.lock().map_err(|err| err.to_string())?;
+        if replacing {
+            safe_to_replace(&e)?;
+        }
+        if e.editing || e.app_settings.editing || e.reset_pending {
+            return Err("Finish the open editor or confirmation first.".into());
+        }
+        e.editing = true;
+        Ok(Self(engine))
+    }
+
+    async fn confirm(&self, app: tauri::AppHandle) -> Result<bool, String> {
+        let dirty = {
+            let e = self.0.lock().map_err(|err| err.to_string())?;
+            e.splits_have_unsaved_changes()
+        };
+        if !dirty { return Ok(true); }
+        match native_ui::save_splits_question(app).await? {
+            Some(ResetChoice::Yes) => Ok(save_current_splits(self.0, false).await?.is_some()),
+            Some(ResetChoice::No) => Ok(true),
+            _ => Ok(false),
+        }
+    }
 }
+
+impl Drop for SplitsSaveGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut e) = self.0.lock() {
+            e.editing = false;
+        }
+    }
+}
+
 #[tauri::command]
-async fn open_splits(engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<View>, String> {
+async fn confirm_quit(app: tauri::AppHandle, engine: State<'_, Shared>) -> Result<bool, String> {
+    let guard = SplitsSaveGuard::begin(engine.inner(), false)?;
+    guard.confirm(app).await
+}
+
+#[tauri::command]
+fn quit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+async fn load_splits(app: tauri::AppHandle, engine: State<'_, Shared>, xml: String) -> Result<Option<View>, String> {
+    let run = livesplit_core::run::parser::livesplit::parse(&xml).map_err(|err| format!("Invalid LSS: {err:?}"))?;
+    let timer = Timer::new(run).map_err(|_| "A run must include at least one split".to_string())?;
+    replace_splits(app, engine.inner(), timer, None).await
+}
+
+#[tauri::command]
+async fn open_splits(app: tauri::AppHandle, engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<View>, String> {
     let path = if let Some(path) = recent_path {
         if !engine.lock().map_err(|err| err.to_string())?.session.history(HistoryKind::Splits).contains(&path) {
             return Err("This file is no longer in the splits history.".into());
@@ -371,17 +421,34 @@ async fn open_splits(engine: State<'_, Shared>, recent_path: Option<PathBuf>) ->
         file.path().to_path_buf()
     };
     let timer = timer_from_file(&path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
-    let mut e = engine.lock().map_err(|err| err.to_string())?;
-    safe_to_replace(&e)?;
-    e.replace_timer(timer);
-    e.has_run = true;
-    e.session.add_to_history(HistoryKind::Splits, &path);
-    e.session.remember(Some(&path));
-    e.path = Some(path);
-    let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
-    autosplitter::restore(engine.inner().clone(),game);
+    replace_splits(app, engine.inner(), timer, Some(path)).await
+}
+
+async fn replace_splits(app: tauri::AppHandle, engine: &Shared, timer: Timer, path: Option<PathBuf>) -> Result<Option<View>, String> {
+    let guard = SplitsSaveGuard::begin(engine, true)?;
+    if !guard.confirm(app).await? { return Ok(None); }
+    let (result, game) = {
+        let mut e = engine.lock().map_err(|err| err.to_string())?;
+        // Saving before reopening the same file may have updated it on disk.
+        let timer = match path.as_ref() {
+            Some(path) if e.path.as_ref() == Some(path) => timer_from_file(path)
+                .map_err(|err| format!("Could not reopen {}: {err}", path.display()))?,
+            _ => timer,
+        };
+        e.replace_timer(timer);
+        e.has_run = true;
+        if let Some(path) = &path {
+            e.session.add_to_history(HistoryKind::Splits, path);
+        }
+        e.session.remember(path.as_deref());
+        e.path = path;
+        (view(&e), e.timer.run().game_name().to_owned())
+    };
+    drop(guard);
+    autosplitter::restore(engine.clone(), game);
     Ok(Some(result))
 }
+
 #[tauri::command]
 async fn edit_file_history(app: tauri::AppHandle, engine: State<'_, Shared>, kind: HistoryKind) -> Result<(), String> {
     let history = engine.lock().map_err(|err| err.to_string())?.session.history(kind).to_vec();
@@ -408,10 +475,7 @@ async fn save_current_splits(engine:&Shared,save_as:bool)->Result<Option<View>,S
     if e.reset_pending { return Err("Answer the Update Times question first.".into()); }
     let mut xml = String::new();
     livesplit_core::run::saver::livesplit::save_timer(&e.timer, &mut xml).map_err(|err| format!("{err:?}"))?;
-    // Stage the write beside the target so a failed write doesn't truncate the splits.
-    let mut tmp = path.clone(); tmp.set_extension(format!("lss.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, xml).map_err(|err| err.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
+    write_saved_file(&path, xml.as_bytes())?;
     e.session.remember(Some(&path));
     e.path = Some(path);
     e.timer.mark_as_unmodified();
@@ -427,33 +491,13 @@ fn clear_loaded_run(e:&mut Engine){
     e.replace_timer(empty_timer());e.has_run=false;e.path=None;e.reset_pending=false;
 }
 #[tauri::command]
-async fn close_splits(app:tauri::AppHandle,engine:State<'_,Shared>)->Result<Option<View>,String>{
-    let dirty={
-        let mut e=engine.lock().map_err(|e|e.to_string())?;
-        safe_to_replace(&e)?;
-        if !e.has_run{return Ok(None);}
-        let dirty=e.path.is_none()||e.timer.run().has_been_modified();
-        // Suspend timer actions / autosplitting while the user decides.
-        e.editing=true;dirty
-    };
-    let result=async{
-        if dirty{
-            match native_ui::close_splits_question(app).await?{
-                Some(ResetChoice::Yes)=>if save_current_splits(engine.inner(),false).await?.is_none(){return Ok(false);},
-                Some(ResetChoice::No)=>{},
-                _=>return Ok(false),
-            }
-        }
-        Ok::<bool,String>(true)
-    }.await;
-    let mut e=engine.lock().map_err(|e|e.to_string())?;
-    e.editing=false;
-    if !result?{return Ok(None);}
-    safe_to_replace(&e)?;
+async fn close_splits(app: tauri::AppHandle, engine: State<'_, Shared>) -> Result<Option<View>, String> {
+    let guard = SplitsSaveGuard::begin(engine.inner(), true)?;
+    if !guard.confirm(app).await? { return Ok(None); }
+    let mut e = engine.lock().map_err(|err| err.to_string())?;
+    if !e.has_run { return Ok(None); }
     clear_loaded_run(&mut e);
     e.session.remember(None);
-    // Invalidate asynchronous restoration and stop the current worker before
-    // another run can start. Saved auto splitter settings stay intact.
     autosplitter::unload();
     Ok(Some(view(&e)))
 }
@@ -476,21 +520,30 @@ fn edit_splits(engine: State<'_, Shared>, game: String, category: String, names:
     Ok(result)
 }
 #[tauri::command]
-fn new_run(engine: State<'_, Shared>, game: String, category: String, names: Vec<String>) -> Result<View, String> {
+async fn new_run(app: tauri::AppHandle, engine: State<'_, Shared>, game: String, category: String, names: Vec<String>) -> Result<Option<View>, String> {
     if names.is_empty() || names.iter().any(|n| n.trim().is_empty()) { return Err("Every split needs a name.".into()); }
-    let mut e = engine.lock().map_err(|e| e.to_string())?;
-    safe_to_replace(&e)?;
     let mut run = Run::new();
-    run.set_game_name(game); run.set_category_name(category);
+    run.set_game_name(game);
+    run.set_category_name(category);
     for name in names { run.push_segment(Segment::new(name)); }
-    e.replace_timer(Timer::new(run).map_err(|_| "Invalid run".to_string())?);
-    e.has_run = true;
-    e.path = None;e.session.remember(None);let result=view(&e);let game=e.timer.run().game_name().to_owned();drop(e);
-    autosplitter::restore(engine.inner().clone(),game);
-    Ok(result)
+    let timer = Timer::new(run).map_err(|_| "Invalid run".to_string())?;
+    replace_splits(app, engine.inner(), timer, None).await
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedLayout {
+    json: String,
+    save_path: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedLayout {
+    save_path: Option<PathBuf>,
+}
+
 #[tauri::command]
-async fn open_layout(engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<String>, String> {
+async fn open_layout(engine: State<'_, Shared>, recent_path: Option<PathBuf>) -> Result<Option<OpenedLayout>, String> {
     let path = if let Some(path) = recent_path {
         if !engine.lock().map_err(|err| err.to_string())?.session.history(HistoryKind::Layouts).contains(&path) {
             return Err("This file is no longer in the layout history.".into());
@@ -503,39 +556,75 @@ async fn open_layout(engine: State<'_, Shared>, recent_path: Option<PathBuf>) ->
     let layout = read_layout(&path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
     let mut e = engine.lock().map_err(|err| err.to_string())?;
     e.session.add_to_history(HistoryKind::Layouts, &path);
+    e.session.layout_path = layout.save_path.clone();
     if let Err(err) = e.session.save() {
         eprintln!("Could not remember layout: {err}");
     }
     Ok(Some(layout))
 }
 
-fn read_layout(path: &std::path::Path) -> Result<String, String> {
+fn read_layout(path: &std::path::Path) -> Result<OpenedLayout, String> {
     if std::fs::metadata(path).map_err(|err| err.to_string())?.len() > 8 * 1024 * 1024 {
         return Err("Layout file exceeds 8 MiB.".into());
     }
     let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim_start().starts_with('<') {
-        return layout_editor::import_lsl(text);
+        return Ok(OpenedLayout { json: layout_editor::import_lsl(text)?, save_path: None });
     }
     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
         .map_err(|err| format!("Invalid layout: {err}"))?;
-    Ok(text.to_owned())
+    let compatible = path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnxl") || ext.eq_ignore_ascii_case("json"));
+    let save_path = (compatible && path.to_str().is_some()).then(|| path.to_path_buf());
+    Ok(OpenedLayout { json: text.to_owned(), save_path })
 }
+
 #[tauri::command]
-async fn save_layout(json: String) -> Result<bool, String> {
-    let Some(file) = rfd::AsyncFileDialog::new().add_filter("LnxSplit layout", &["lnxl"]).set_file_name("layout.lnxl").save_file().await else { return Ok(false); };
-    let mut path = file.path().to_path_buf();
-    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("lnxl")) {
-        let mut name = path.into_os_string();
-        name.push(".lnxl");
-        path = std::path::PathBuf::from(name);
-        // The chooser has not confirmed overwriting this adjusted filename.
-        if path.exists() { return Err("Select the existing .lnxl file explicitly to overwrite it.".into()); }
+async fn save_layout(engine: State<'_, Shared>, json: String, expected_path: Option<PathBuf>, save_as: bool) -> Result<Option<SavedLayout>, String> {
+    let current = engine.lock().map_err(|err| err.to_string())?.session.layout_path.clone();
+    // Reuse the path only when it belongs to the layout still shown in the webview.
+    let direct = !save_as && expected_path.is_some() && expected_path == current;
+    let path = match expected_path {
+        Some(path) if direct => path,
+        _ => {
+            let Some(file) = rfd::AsyncFileDialog::new().add_filter("LnxSplit layout", &["lnxl"]).set_file_name("layout.lnxl").save_file().await else { return Ok(None); };
+            let mut path = file.path().to_path_buf();
+            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("lnxl")) {
+                let mut name = path.into_os_string();
+                name.push(".lnxl");
+                path = PathBuf::from(name);
+                // The chooser has not confirmed overwriting this adjusted filename.
+                if path.exists() { return Err("Select the existing .lnxl file explicitly to overwrite it.".into()); }
+            }
+            path
+        }
+    };
+    let mut e = engine.lock().map_err(|err| err.to_string())?;
+    if direct && e.session.layout_path.as_ref() != Some(&path) {
+        return Err("The active layout changed before it could be saved.".into());
     }
-    std::fs::write(path, json).map_err(|e| e.to_string())?;
-    Ok(true)
+    write_saved_file(&path, json.as_bytes()).map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+    let save_path = path.to_str().map(PathBuf::from);
+    e.session.layout_path = save_path.clone();
+    if let Err(err) = e.session.save() {
+        eprintln!("Could not remember layout path: {err}");
+    }
+    Ok(Some(SavedLayout { save_path }))
 }
+
+fn write_saved_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    // Stage the document beside its target so a failed write leaves the old copy intact.
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(name);
+    let result = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result.map_err(|err| err.to_string())
+}
+
 fn timer_from_file(path:&std::path::Path)->Result<Timer,String>{
     let xml=std::fs::read_to_string(path).map_err(|e|e.to_string())?;
     let run=livesplit_core::run::parser::livesplit::parse(&xml).map_err(|e|format!("Invalid LSS: {e:?}"))?;
@@ -582,7 +671,14 @@ fn main() {
             if event.state() == ShortcutState::Pressed { app_settings::global_press(app,shortcut); }
         }).build());
     }
-    builder.setup(move |app| {
+    builder.on_window_event(|window, event| {
+        if window.label() == "main" {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.emit("request-quit", ());
+            }
+        }
+    }).setup(move |app| {
         // Select the native visual before creating GTK / WebKit surfaces.
         // Changing CSS opacity after creation cannot fix an ARGB X11 window.
         let wayland=app_settings::actual_wayland();
@@ -598,7 +694,7 @@ fn main() {
         native_ui::install(app.handle())?;
         if let Some(game)=game.clone(){autosplitter::restore(startup_engine.clone(),game);}
         Ok(())
-    }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, confirm_reset, compare, load_splits, open_splits, edit_file_history, save_splits, close_splits, edit_splits, new_run, app_settings::settings_init, app_settings::open_app_settings, app_settings::local_hotkey, native_ui::set_timer_size, open_layout, save_layout, native_ui::native_form, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::system_font])
+    }).invoke_handler(tauri::generate_handler![catalog::speedrun_get, state, segment_icon, game_icon, action, confirm_reset, confirm_quit, quit, compare, load_splits, open_splits, edit_file_history, save_splits, close_splits, edit_splits, new_run, app_settings::settings_init, app_settings::open_app_settings, app_settings::local_hotkey, native_ui::set_timer_size, open_layout, save_layout, native_ui::save_layout_question, native_ui::native_form, native_ui::native_popup_fallback, splits_editor::open_splits_editor, layout_editor::open_layout_editor, layout_editor::system_font])
         .build(tauri::generate_context!())
         .expect("error launching timer")
         .run(move |_,event|{if matches!(event,tauri::RunEvent::Exit){launch.finish();}});
@@ -639,6 +735,56 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
+    #[test]
+    fn opened_layout_keeps_a_save_path_only_for_native_json() {
+        let dir = std::env::temp_dir().join(format!("lnxsplit-layout-path-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let native = dir.join("Custom Layout.lnxl");
+        std::fs::write(&native, "{}").unwrap();
+        assert_eq!(read_layout(&native).unwrap().save_path, Some(native.clone()));
+
+        let json = dir.join("Other Layout.json");
+        std::fs::write(&json, "{}").unwrap();
+        assert_eq!(read_layout(&json).unwrap().save_path, Some(json));
+
+        // Imported XML must never be replaced by native JSON, even if renamed.
+        std::fs::write(&native, "<Layout><Components><Component><Path/></Component></Components></Layout>").unwrap();
+        assert!(read_layout(&native).unwrap().save_path.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn split_save_guard_distinguishes_saved_splits_and_releases_the_timer() {
+        let engine = Arc::new(Mutex::new(Engine {
+            timer: empty_timer(),
+            has_run: false,
+            editing: false,
+            reset_pending: false,
+            path: None,
+            session: Default::default(),
+            shortcuts: Vec::new(),
+            app_settings: Default::default(),
+        }));
+        {
+            let mut e = engine.lock().unwrap();
+            assert!(!e.splits_have_unsaved_changes());
+            e.has_run = true;
+            assert!(e.splits_have_unsaved_changes());
+            e.path = Some(PathBuf::from("splits.lss"));
+            e.timer.mark_as_unmodified();
+            assert!(!e.splits_have_unsaved_changes());
+            e.timer.split_or_start();
+            assert!(e.splits_have_unsaved_changes());
+        }
+        assert!(SplitsSaveGuard::begin(&engine, true).is_err());
+        let guard = SplitsSaveGuard::begin(&engine, false).unwrap();
+        assert!(engine.lock().unwrap().editing);
+        assert!(SplitsSaveGuard::begin(&engine, false).is_err());
+        drop(guard);
+        assert!(!engine.lock().unwrap().editing);
+    }
+
     #[test]
     fn changing_routes_preserves_the_selected_timing_method() {
         let mut engine = Engine {
