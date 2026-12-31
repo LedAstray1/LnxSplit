@@ -123,7 +123,8 @@ export function shouldIgnoreMouse(layout,view,focused,editorOpen=false){
 // delta; gold is based only on a completed, single measured segment.
 export function deltaColor(d,prior,layout,gold=false){
  if(gold&&layout.showBestSegments)return layout.rainbowBest?"var(--rainbow-gold)":"var(--bestSegment)";
- if(!Number.isFinite(d)||d===0)return "";
+ if(!Number.isFinite(d))return "";
+ if(d===0)return Object.is(d,-0)?"var(--ahead)":"var(--behind)";
  return d<0?(Number.isFinite(prior)&&d>prior?"var(--aheadLosing)":"var(--ahead)"):(Number.isFinite(prior)&&d<prior?"var(--behindGaining)":"var(--behind)");
 }
 export function legacyGlobalSettings(xml){

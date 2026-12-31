@@ -130,7 +130,8 @@ export function columnValue(v,i,c,groupStart=null){
 export function formatColumn(value,isDelta,c){
  if(value==null)return "";
  const digits=isDelta?c.dropDecimals&&Math.abs(value)>=60?"0":c.deltaAccuracy:c.timeAccuracy;
- return (isDelta?(value<0?"−":"+"):"")+timerParts(isDelta?Math.abs(value):value,isDelta?"compact":"minutes",digits).join("");
+ const sign=isDelta?(value<0||Object.is(value,-0)?"−":"+"):"";
+ return sign+timerParts(isDelta?Math.abs(value):value,isDelta?"compact":"minutes",digits).join("");
 }
 export function legacySplitsSettings(xml){
  if(!xml||typeof DOMParser==="undefined")return {};

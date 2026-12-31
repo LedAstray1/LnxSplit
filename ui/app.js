@@ -384,7 +384,9 @@ function updateSplitValues(row,i,v,c,position){
   const column=c.columns[j],previous=i>0?columnValue(v,i-1,column):null;
   const method=column.method==="current"?v.method:column.method,methodKey=method==="GameTime"?"gameTime":"realTime",r=v.rows[i]?.times?.[methodKey],priorActual=i===0?0:v.rows[i-1]?.times?.[methodKey]?.actual;
   const gold=value.isDelta&&!value.live&&row.dataset.groupStart==null&&r?.actual!=null&&r.best!=null&&priorActual!=null&&r.actual-priorActual<=r.best+1e-6;
-  cell.style.color=value.live&&c.liveOverride?c.liveColor:!value.isDelta&&c.timeOverride?c["time"+position]:value.isDelta?deltaColor(value.value,previous?.isDelta?previous.value:null,settings,gold):"";
+  if(value.live)cell.style.color=c.liveOverride?c.liveColor:"var(--text)";
+  else if(value.isDelta)cell.style.color=deltaColor(value.value,previous?.isDelta?previous.value:null,settings,gold);
+  else cell.style.color=c.timeOverride?c["time"+position]:"";
  });
  return changed;
 }

@@ -40,6 +40,11 @@ test("Live delta and decimal accuracy, including minute threshold",()=>{
  let now=0;const p=new PreviewEngine(()=>now);p.newRun("Game","Category",["A"]);p.rows[0].target=10;p.action("split");now=12.5;
  const c=normalizeSplits({deltaAccuracy:"2",timeAccuracy:"3"});
  assert.deepEqual(columnValue(p.state(),0,{comparison:"current",method:"current",type:"delta"}),{value:2.5,isDelta:true,live:true});
+ const thousandths={...c,deltaAccuracy:"3"};
+ assert.equal(formatColumn(0,true,thousandths),"+0.000");
+ assert.equal(formatColumn(-0,true,thousandths),"−0.000");
+ assert.equal(formatColumn(0.0001,true,thousandths),"+0.000");
+ assert.equal(formatColumn(-0.0001,true,thousandths),"−0.000");
  assert.equal(formatColumn(-61.23,true,c),"−1:01");
  assert.equal(formatColumn(2.5,true,c),"+2.50");
  assert.equal(formatColumn(2.5,false,c),"0:02.500");

@@ -64,6 +64,11 @@ test("global and component drafts preview together; cancel and commit restore ex
 });
 test("semantic colors respect trend, gold display and explicit component overrides",()=>{
  const l=globalLayoutSettings();
+ assert.equal(deltaColor(0,1,l),"var(--behind)");
+ assert.equal(deltaColor(-0,-1,l),"var(--ahead)");
+ assert.equal(deltaColor(0.0001,null,l),"var(--behind)");
+ assert.equal(deltaColor(-0.0001,null,l),"var(--ahead)");
+ assert.equal(deltaColor(null,0,l),"");
  assert.equal(deltaColor(-3,-1,l),"var(--ahead)");
  assert.equal(deltaColor(-1,-3,l),"var(--aheadLosing)");
  assert.equal(deltaColor(1,3,l),"var(--behindGaining)");
