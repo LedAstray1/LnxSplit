@@ -62,6 +62,24 @@ impl CellSelection {
     }
     fn active(&self)->Option<usize>{self.rows.last().copied()}
 }
+fn tab_cell(row:usize,column:usize,last_row:usize,last_column:usize,backward:bool)->(usize,usize){
+    if backward{
+        if row>0{(row-1,column)}
+        else{(last_row,if column>0{column-1}else{last_column})}
+    }else if row<last_row{(row+1,column)}
+    else{(0,if column<last_column{column+1}else{0})}
+}
+
+fn tab_direction(event:&gdk::EventKey)->Option<bool>{
+    use gdk::{keys::constants as key, ModifierType as Mod};
+    if event.state().intersects(Mod::CONTROL_MASK|Mod::MOD1_MASK|Mod::SUPER_MASK|Mod::META_MASK){return None;}
+    match event.keyval(){
+        key::Tab|key::KP_Tab=>Some(event.state().contains(Mod::SHIFT_MASK)),
+        key::ISO_Left_Tab=>Some(true),
+        _=>None,
+    }
+}
+
 // Clipboard rows are read in visual order, independently of the active row.
 fn ordered_rows(selection:&CellSelection,len:usize)->Vec<usize>{
     let mut rows:Vec<_>=selection.rows.iter().copied().filter(|&i|i<len).collect();
@@ -165,6 +183,8 @@ struct Ui {
     real: gtk::TreeView,
     game: gtk::TreeView,
     updating: Cell<bool>,
+    edit_at_end: Cell<bool>,
+    tab_after_edit: Cell<Option<bool>>,
     selection: RefCell<CellSelection>,
     game_name: gtk::Entry,
     category: gtk::Entry,
@@ -347,7 +367,7 @@ fn bind_cell(ui:&Rc<Ui>,tree:&gtk::TreeView,column:&gtk::TreeViewColumn,renderer
 }
 fn make_text_column(ui:&Rc<Ui>,tree:&gtk::TreeView,title:&str,index:i32,kind:Column,method:TimingMethod){
     let renderer=gtk::CellRendererText::new();
-    // Activation is exclusively controlled by the double-click handler below.
+    // Only a double click or F2 starts inline editing.
     renderer.set_editable(false);
     renderer.set_xalign(if matches!(&kind,Column::Name){0.0}else{1.0});
     renderer.set_xpad(8);
@@ -356,13 +376,41 @@ fn make_text_column(ui:&Rc<Ui>,tree:&gtk::TreeView,title:&str,index:i32,kind:Col
     if matches!(&kind,Column::Name){column.set_expand(true);}
     gtk::prelude::TreeViewColumnExt::pack_start(&column,&renderer,true);bind_cell(ui,tree,&column,&renderer,index);
     let weak=Rc::downgrade(ui);
+    renderer.connect_editing_started(move|_,editable,_|{
+        let Some(ui)=weak.upgrade()else{return;};
+        let at_end=ui.edit_at_end.replace(false);
+        let Some(entry)=editable.downcast_ref::<gtk::Entry>()else{return;};
+        if at_end{
+            let entry=entry.downgrade();
+            // GTK focuses and selects the entry after editing-started.
+            glib::idle_add_local_once(move||{
+                if let Some(entry)=entry.upgrade().filter(|entry|entry.has_focus()){
+                    let end=entry.text().chars().count() as i32;
+                    entry.set_position(end);
+                    entry.select_region(end,end);
+                }
+            });
+        }
+        let weak=Rc::downgrade(&ui);
+        entry.connect_key_press_event(move|entry,event|{
+            let Some(backward)=tab_direction(event)else{return glib::Propagation::Proceed;};
+            let Some(ui)=weak.upgrade()else{return glib::Propagation::Proceed;};
+            ui.tab_after_edit.set(Some(backward));
+            entry.editing_done();
+            entry.remove_widget();
+            ui.tab_after_edit.set(None);
+            glib::Propagation::Stop
+        });
+    });
+    let weak=Rc::downgrade(ui);
     renderer.connect_edited(move|_,path,text|{
         let Some(ui)=weak.upgrade()else{return;};
         let Some(i)=row_index(&path)else{return;};
+        let tab=ui.tab_after_edit.take();
         if matches!(&kind,Column::Best)&&text.trim().is_empty(){
             let has_history=ui.editor.borrow().as_ref().map(|e|has_best_history(e,method,&[i])).unwrap_or(false);
             if has_history&&!confirm(&ui,"Clearing Best Segment can remove segment history entries. If a Personal Best time exists, the best time may be restored from it. Continue?"){
-                glib::idle_add_local_once(move||ui.refresh(false));return;
+                glib::idle_add_local_once(move||ui.refresh_table(false,true));return;
             }
         }
         let result={
@@ -384,9 +432,18 @@ fn make_text_column(ui:&Rc<Ui>,tree:&gtk::TreeView,title:&str,index:i32,kind:Col
             }
             }
         };
-        if let Err(msg)=result{error(&ui,&msg);}
-        // Rebuild after GTK has completed the inline-edit signal.
-        glib::idle_add_local_once(move||ui.refresh(true));
+        let tab=match result{
+            Ok(())=>tab,
+            Err(msg)=>{error(&ui,&msg);None}
+        };
+        // Update the current model after GTK removes the entry. Replacing
+        // the model would reset the viewport, even if the row is still selected.
+        glib::idle_add_local_once(move||{
+            ui.refresh_table(false,true);
+            if let Some(backward)=tab{
+                ui.select_tab_cell(ui.active_tree(method),method,i,index as usize,backward);
+            }
+        });
     });
     tree.append_column(&column);
 }
@@ -417,7 +474,28 @@ impl Ui {
         }
         t.queue_draw();self.sync_buttons();
     }
+    fn start_cell_edit(&self,tree:&gtk::TreeView,row:usize,index:usize,at_end:bool){
+        let Some(column)=tree.column(index as i32)else{return;};
+        let Some(renderer)=gtk::prelude::CellLayoutExt::cells(&column).into_iter().next()
+            .and_then(|cell|cell.downcast::<gtk::CellRendererText>().ok())else{return;};
+        self.edit_at_end.set(at_end);
+        renderer.set_editable(true);
+        tree.set_cursor_on_cell(&path_for(row),Some(&column),Some(&renderer),true);
+        renderer.set_editable(false);
+        self.edit_at_end.set(false);
+    }
+    fn select_tab_cell(&self,tree:&gtk::TreeView,method:TimingMethod,row:usize,column:usize,backward:bool){
+        let row_count=tree.model().map(|model|model.iter_n_children(None)).unwrap_or(0);
+        let column_count=tree.columns().len();
+        if row_count<1||column_count==0{return;}
+        let (row,column)=tab_cell(row,column,row_count as usize-1,column_count-1,backward);
+        tree.grab_focus();
+        self.select_cell(tree,method,row,column,false,false);
+    }
     fn refresh(self:&Rc<Self>,scroll_to_active:bool){
+        self.refresh_table(scroll_to_active,false);
+    }
+    fn refresh_table(self:&Rc<Self>,scroll_to_active:bool,reuse_model:bool){
         if self.updating.replace(true){return;}
         let (state,icons,game_icon)={
             let mut slot=self.editor.borrow_mut();let Some(e)=slot.as_mut()else{self.updating.set(false);return;};
@@ -429,25 +507,33 @@ impl Ui {
         let comparisons=state.comparison_names.iter().enumerate().filter(|(_,name)|name.as_str()!="Personal Best").map(|(i,n)|(i,n.clone())).collect::<Vec<_>>();
         // Column zero is the native pixel buffer; names and times are strings.
         let mut types=vec![gdk_pixbuf::Pixbuf::static_type()];types.extend(std::iter::repeat(String::static_type()).take(4+comparisons.len()));
-        let store=gtk::ListStore::new(&types);
+        let existing=t.model().and_then(|model|model.downcast::<gtk::ListStore>().ok())
+            .filter(|store|reuse_model&&store.n_columns()==types.len() as i32
+                &&store.iter_n_children(None)==state.segments.len() as i32);
+        let rebuild=existing.is_none();
+        let store=existing.unwrap_or_else(||gtk::ListStore::new(&types));
         for (i,row) in state.segments.iter().enumerate(){
-            let iter=store.append();
-            let pic=icons.get(i).cloned().flatten();
-            store.set_value(&iter,0,&pic.to_value());
+            let iter=if rebuild{store.append()}else{store.iter_nth_child(None,i as i32).expect("existing split row")};
+            if rebuild{
+                let pic=icons.get(i).cloned().flatten();
+                store.set_value(&iter,0,&pic.to_value());
+            }
             for (j,text) in [&row.name,&row.split_time,&row.segment_time,&row.best_segment_time].iter().enumerate(){store.set_value(&iter,(j+1) as u32,&text.as_str().to_value());}
             for (j,(original,_)) in comparisons.iter().enumerate(){
                 let time=row.comparison_times.get(*original).map(String::as_str).unwrap_or("");
                 store.set_value(&iter,(j+5) as u32,&time.to_value());
             }
         }
-        for c in t.columns(){t.remove_column(&c);}
-        t.set_model(Some(&store));
-        let cell=gtk::CellRendererPixbuf::new();let c=gtk::TreeViewColumn::new();c.set_title("Icon");c.set_min_width(54);gtk::prelude::TreeViewColumnExt::pack_start(&c,&cell,true);bind_cell(self,t,&c,&cell,0);t.append_column(&c);
-        make_text_column(self,t,"Segment Name",1,Column::Name,method);
-        make_text_column(self,t,"Split Time",2,Column::Split,method);
-        make_text_column(self,t,"Segment Time",3,Column::Segment,method);
-        make_text_column(self,t,"Best Segment",4,Column::Best,method);
-        for (j,(_,name)) in comparisons.iter().enumerate(){make_text_column(self,t,name,(j+5)as i32,Column::Comparison(name.clone()),method);}
+        if rebuild{
+            for c in t.columns(){t.remove_column(&c);}
+            t.set_model(Some(&store));
+            let cell=gtk::CellRendererPixbuf::new();let c=gtk::TreeViewColumn::new();c.set_title("Icon");c.set_min_width(54);gtk::prelude::TreeViewColumnExt::pack_start(&c,&cell,true);bind_cell(self,t,&c,&cell,0);t.append_column(&c);
+            make_text_column(self,t,"Segment Name",1,Column::Name,method);
+            make_text_column(self,t,"Split Time",2,Column::Split,method);
+            make_text_column(self,t,"Segment Time",3,Column::Segment,method);
+            make_text_column(self,t,"Best Segment",4,Column::Best,method);
+            for (j,(_,name)) in comparisons.iter().enumerate(){make_text_column(self,t,name,(j+5)as i32,Column::Comparison(name.clone()),method);}
+        }
         let (active,column)={
             let mut selection=self.selection.borrow_mut();
             let old_active=selection.active();
@@ -460,9 +546,11 @@ impl Ui {
             if !selection.rows.contains(&selection.anchor){selection.anchor=selection.active().unwrap_or(0);}
             (selection.active(),selection.column)
         };
-        if let (Some(row),Some(column))=(active,t.columns().get(column)){
-            t.set_cursor(&path_for(row),Some(column),false);
-            if scroll_to_active{t.scroll_to_cell(Some(&path_for(row)),Some(column),false,0.0,0.0);}
+        if rebuild||scroll_to_active{
+            if let (Some(row),Some(column))=(active,t.columns().get(column)){
+                t.set_cursor(&path_for(row),Some(column),false);
+                if scroll_to_active{t.scroll_to_cell(Some(&path_for(row)),Some(column),false,0.0,0.0);}
+            }
         }
         t.queue_draw();
         if let Some(p)=game_icon{self.icon.set_from_pixbuf(Some(&p));}else{self.icon.set_from_icon_name(Some("image-x-generic"),gtk::IconSize::Dialog);}
@@ -653,7 +741,7 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     let emulator=gtk::CheckButton::with_label("Emulator");emulator.set_active(metadata.get("uses_emulator").and_then(|v|v.as_bool()).unwrap_or(false));
     add_field(&info,"Platform",&platform,0,0);add_field(&info,"Region",&region,1,0);add_field(&info,"Speedrun.com Run ID",&run_id,2,0);info.attach(&emulator,1,3,1,1);
     notebook.append_page(&info,Some(&label("Additional Info")));
-    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,run_id,up,down,remove,toolbar,_catalog:catalog.clone()});
+    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),edit_at_end:Cell::new(false),tab_after_edit:Cell::new(None),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,run_id,up,down,remove,toolbar,_catalog:catalog.clone()});
     // Set up every binding with weak UI references. The response handler
     // retains the editor until the window has been closed or cancelled.
     for (tree,method) in [(&ui.real,TimingMethod::RealTime),(&ui.game,TimingMethod::GameTime)]{
@@ -683,16 +771,12 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
             tree.grab_focus();
             ui.select_cell(tree,method,row,index,left&&event.state().contains(gdk::ModifierType::SHIFT_MASK),left&&event.state().contains(gdk::ModifierType::CONTROL_MASK));
             if left{return glib::Propagation::Stop;}
-            if let Some(renderer)=gtk::prelude::CellLayoutExt::cells(&column).into_iter().next(){
-                if index==0{
-                    if right{icon_menu(&ui,tree,event,Some((method,row)));}
-                    else{glib::idle_add_local_once(move||{if let Some(icon)=read_image(&ui){change_icon(&ui,Some((method,row)),Some(icon));}});}
-                }else if double{
-                    if let Ok(text)=renderer.downcast::<gtk::CellRendererText>(){
-                        text.set_editable(true);tree.set_cursor_on_cell(&path,Some(&column),Some(&text),true);text.set_editable(false);
-                    }
-                }else{return glib::Propagation::Proceed;}
-            }
+            if index==0{
+                if right{icon_menu(&ui,tree,event,Some((method,row)));}
+                else{glib::idle_add_local_once(move||{if let Some(icon)=read_image(&ui){change_icon(&ui,Some((method,row)),Some(icon));}});}
+            }else if double{
+                ui.start_cell_edit(tree,row,index,false);
+            }else{return glib::Propagation::Proceed;}
             glib::Propagation::Stop
         });
         let weak=Rc::downgrade(&ui);
@@ -722,6 +806,17 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
                 return glib::Propagation::Stop;
             }
             let Some(active)=selection.active()else{return glib::Propagation::Proceed;};
+            if let Some(backward)=tab_direction(event){
+                ui.select_tab_cell(tree,method,active,selection.column,backward);
+                return glib::Propagation::Stop;
+            }
+            if event.keyval()==key::F2{
+                if selection.column>0{
+                    ui.select_cell(tree,method,active,selection.column,false,false);
+                    ui.start_cell_edit(tree,active,selection.column,true);
+                }
+                return glib::Propagation::Stop;
+            }
             let last_row=ui.editor.borrow().as_ref().map(|e|e.run().segments().len().saturating_sub(1)).unwrap_or(0);
             let last_column=tree.columns().len().saturating_sub(1);
             let (row,column)=match event.keyval(){
@@ -872,6 +967,17 @@ mod tests {
         assert_eq!(selected.rows,vec![1]);
         assert_ne!(selected.column,0);
     }
+    #[test]
+    fn tab_traverses_down_each_column_and_wraps_at_the_table_edges(){
+        let forward=[(0,0),(1,0),(2,0),(0,1),(1,1),(2,1),(0,2),(1,2),(2,2)];
+        for (index,&(row,column)) in forward.iter().enumerate(){
+            assert_eq!(tab_cell(row,column,2,2,false),forward[(index+1)%forward.len()]);
+            assert_eq!(tab_cell(row,column,2,2,true),forward[(index+forward.len()-1)%forward.len()]);
+        }
+        assert_eq!(tab_cell(0,0,0,1,false),(0,1));
+        assert_eq!(tab_cell(0,0,0,0,true),(0,0));
+    }
+
     #[test]
     fn clipboard_rows_are_ordered_and_preserve_empty_cells(){
         let mut selection=CellSelection::default();
