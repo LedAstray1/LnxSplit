@@ -34,9 +34,9 @@ export function comparisonTimeSettings(raw={},layout={}){
  }
  return out;
 }
-export function comparisonTimeHeight(c,layout=GLOBAL_DEFAULTS){
+export function comparisonTimeHeight(c,layout=GLOBAL_DEFAULTS,lineHeight=1.1){
  const text=layoutFont(layout,"text").size,time=layoutFont(layout,"times").size;
- return c.twoRows?Math.max(48,Math.ceil((text+time)*1.1+8)):Math.max(28,Math.ceil(Math.max(text,time)*1.1+8));
+ return c.twoRows?Math.max(48,Math.ceil((text+time)*lineHeight+8)):Math.max(28,Math.ceil(Math.max(text,time)*lineHeight+8));
 }
 
 export function comparisonTime(view,c){

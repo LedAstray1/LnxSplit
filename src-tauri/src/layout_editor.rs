@@ -234,10 +234,10 @@ fn layout_font_pt(global:&GlobalSettings,role:&str,default:f64,max:f64)->f64{
         .or_else(||if system{None}else{global.get(&font_key).and_then(Value::as_str).and_then(|v|v.split_whitespace().last()).and_then(|n|n.parse::<f64>().ok())});
     pt.filter(|n|n.is_finite()).unwrap_or(default).clamp(6.0,max)
 }
-fn metric_height(two_rows:bool,global:&GlobalSettings,text_only:bool)->i32{
+fn metric_height(two_rows:bool,global:&GlobalSettings,text_only:bool,line_height:f64)->i32{
     let text=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
     let time=if text_only{text}else{layout_font_pt(global,"times",12.0,30.0)*4.0/3.0};
-    if two_rows{((text+time)*1.1+8.0).ceil().max(48.0) as i32}else{(text.max(time)*1.1+8.0).ceil().max(28.0) as i32}
+    if two_rows{((text+time)*line_height+8.0).ceil().max(48.0) as i32}else{(text.max(time)*line_height+8.0).ceil().max(28.0) as i32}
 }
 fn timer_font_scale(global:&GlobalSettings)->f64{
     layout_font_pt(global,"timer",36.0,72.0)*4.0/3.0/48.0
@@ -256,7 +256,8 @@ fn natural_preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,g
                 let separator=if total>1&&b("alwaysLast",true)&&b("lockLast",true)&&b("lastSeparator",true){1}else{0};
                 total*row+header+separator
             },
-            "comparisonTime"|"delta"|"possibleTimeSave"|"previous"|"runPrediction"|"sum"|"totalPlaytime"=>metric_height(b("twoRows",false),global,false),
+            "previous"|"sum"=>metric_height(b("twoRows",false),global,false,1.25),
+            "comparisonTime"|"delta"|"possibleTimeSave"|"runPrediction"|"totalPlaytime"=>metric_height(b("twoRows",false),global,false,1.1),
             "title"=>{
                 if let Some(title)=geometry.title.as_ref(){
                     let inherited=layout_font_pt(global,"text",12.0,30.0)*4.0/3.0;
@@ -277,7 +278,7 @@ fn natural_preview_height(entries:&[LayoutComponent],geometry:&PreviewGeometry,g
                 if b("twoRows",false){((l+r)*1.1+8.0).ceil().max(48.0) as i32}else{(l.max(r)*1.1+8.0).ceil().max(28.0) as i32}
             },
             "graph"=>n("height",120,24,400),
-            "currentComparison"|"worldRecord"=>metric_height(b("twoRows",false),global,true),
+            "currentComparison"|"worldRecord"=>metric_height(b("twoRows",false),global,true,1.1),
             "timer"=>(f64::from(n("height",72,30,180))*timer_font_scale(global).max(1.0)).ceil() as i32,
             "detailed"=>(f64::from(n("height",120,65,260))*timer_font_scale(global).max(1.0)).ceil() as i32,
             other=>geometry.heights.get(other).copied().unwrap_or(match other{"title"=>50,"separator"=>1,"blank"=>12,_=>0}).clamp(0,300),

@@ -52,3 +52,10 @@ test("Sum of Best settings survive migration, duplicate instances, and transacti
  assert.equal(displayed.layout.components[0].settings.twoRows,true);
  assert.equal(displayed.persist,false);edit.finish();assert.equal(displayed.layout,l);
 });
+
+test("Sum of Best reserves full line height for larger layout fonts",()=>{
+ const layout={textFontSize:27,timesFontSize:18};
+ const settings=sumOfBestSettings({},layout);
+ assert.equal(sumOfBestHeight(settings,layout),53);
+ assert.equal(sumOfBestHeight({...settings,twoRows:true},layout),83);
+});

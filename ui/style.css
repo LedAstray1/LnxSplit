@@ -125,6 +125,9 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 #timer-window:not(.empty) :is(.split-column,.section-total,.lc-value){font-family:var(--times-font-family);font-style:var(--times-font-style);font-weight:var(--times-font-weight);font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-clock{font-family:var(--timer-font-family);font-style:var(--timer-font-style);font-weight:var(--timer-font-weight)}
 #timer-window:not(.empty) :is(.lc-world-record,.lc-total-playtime,.lc-sum,.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]){line-height:1.1}
+#timer-window:not(.empty) :is(.lc-sum,.lc-previous-segment){line-height:1.25}
+/* Keep glyphs below the baseline inside the label's ellipsis box. */
+:is(.lc-sum-label,.lc-previous-segment-label){padding-block:.125em;margin-block:-.125em}
 #timer-window:not(.empty) :is(.lc-total-playtime,.lc-sum,.lc-run-prediction,.lc-previous-segment,.lc-possible-time-save,.lc-delta,.lc-comparison-time[data-component=comparisonTime]) .lc-value{font-size:var(--times-font-size)}
 #timer-window:not(.empty) .lc-comparison-time[data-component=comparisonTime] .lc-comparison-time-label{font-size:var(--text-font-size)}
 #timer-window.no-aa{-webkit-font-smoothing:none;font-smooth:never}

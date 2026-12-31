@@ -57,3 +57,10 @@ test("previous segment settings import and preview independently",()=>{
   backgroundMode:"vertical",backgroundColor:"#112233FF",comparison:"current",twoRows:true,overrideTextColor:true,textColor:"#FFFFFFFF",dropDecimals:true,deltaAccuracy:"1",showPossibleTimeSave:true,possibleTimeSaveAccuracy:"2"
  });
 });
+
+test("Previous Segment reserves full line height for larger system fonts",()=>{
+ const layout={useSystemFonts:true,textSystemSize:27,timesSystemSize:18};
+ const settings=previousSegmentSettings({},layout);
+ assert.equal(previousSegmentHeight(settings,layout),53);
+ assert.equal(previousSegmentHeight({...settings,twoRows:true},layout),83);
+});
