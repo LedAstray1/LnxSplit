@@ -29,7 +29,7 @@ test("compact formatting keeps the decimal separator",()=>{
  assert.equal(compactParts(timeParts(59.99)).join(""),"59.99");
 });
 
-import {splitAreaHeight,splitCapacity,runLayoutHeight} from "../ui/window-model.js";
+import {splitAreaHeight,splitCapacity,splitGridMetrics,runLayoutHeight} from "../ui/window-model.js";
 import {normalizeSplits,splitWindow} from "../ui/splits-model.js";
 import {normalizeLayout} from "../ui/layout-model.js";
 test("default split rows are 32px but stored custom heights are preserved",()=>{
@@ -126,4 +126,15 @@ test("main timer scales its glyph sizes without a root compositor transform",()=
  assert.match(js,/px\(size\*timerFontScale\(settings\)\)/);
  const css=readFileSync(new URL("../ui/style.css",import.meta.url),"utf8");
  assert.match(css,/\.lc-title-icon\{[^}]*width:calc\(36 \* var\(--layout-px,1px\)\)/);
+});
+
+test("fractional layout scales keep the split grid in whole CSS pixels",()=>{
+ const c=normalizeSplits({total:8,height:32,columnLabels:true});
+ const scale=1.17;
+ const {rowHeight,columnHeight,dividerHeight,overhead}=splitGridMetrics(c,scale);
+ assert.deepEqual([rowHeight,columnHeight,dividerHeight,overhead],[37,25,1,26]);
+ const height=overhead+c.total*rowHeight;
+ assert.ok(height<=scaledLayoutHeight(splitAreaHeight(c),scale));
+ assert.equal(splitCapacity(c,height,scale),8);
+ assert.equal(splitCapacity(c,height-rowHeight,scale),7);
 });

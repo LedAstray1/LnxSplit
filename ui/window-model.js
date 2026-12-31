@@ -22,9 +22,19 @@ export function splitAreaOverhead(c) {
 export function splitAreaHeight(c) {
   return c.total*c.height+splitAreaOverhead(c);
 }
+export function splitGridMetrics(c,scale=1) {
+  // Fit whole CSS pixels into the existing scaled component allocation.
+  // Fractional space stays outside the scroll viewport.
+  const rowHeight=Math.max(1,Math.floor(c.height*scale));
+  const columnHeight=c.columnLabels?Math.max(1,Math.floor(22*scale)):0;
+  const dividerHeight=Math.max(1,Math.floor(scale));
+  const pinnedDivider=c.alwaysLast&&c.lockLast&&c.lastSeparator&&c.total>1?dividerHeight:0;
+  return {rowHeight,columnHeight,dividerHeight,overhead:columnHeight+pinnedDivider};
+}
 export function splitCapacity(c,availableHeight,scale=1) {
-  // Tolerance is one physical CSS pixel, not one scaled logical row.
-  return Math.max(1,Math.min(c.total,Math.floor((availableHeight+1-splitAreaOverhead(c)*scale)/(c.height*scale))));
+  const {rowHeight,overhead}=splitGridMetrics(c,scale);
+  // Allow one CSS pixel for native window rounding.
+  return Math.max(1,Math.min(c.total,Math.floor((availableHeight+1-overhead)/rowHeight)));
 }
 export function scaledPixels(logical,scale=1){return logical*scale;}
 export function scaledPx(logical,scale=1){return scaledPixels(logical,scale)+"px";}

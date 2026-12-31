@@ -1,13 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {normalizeSplits,splitWindow,columnValue,formatColumn} from "../ui/splits-model.js";
-import {normalizeLayout} from "../ui/layout-model.js";
+import {normalizeSplits,splitWindow,columnValue,formatColumn,splitsSchema} from "../ui/splits-model.js";
+import {normalizeLayout,serializeLayout} from "../ui/layout-model.js";
 import {PreviewEngine} from "../ui/preview-engine.js";
 test("Splits instances retain independent settings and column order",()=>{
  const layout=normalizeLayout({components:[{kind:"splits",settings:{total:4,columns:[{name:"GT",type:"split",method:"GameTime"}]}},{kind:"splits"}]});
  assert.equal(layout.components[0].settings.total,4);assert.equal(layout.components[1].settings.total,10);
  assert.equal(layout.components[0].settings.columns[0].method,"GameTime");
  assert.deepEqual(layout.components[1].settings.columns.map(c=>c.type),["delta","split"]);
+});
+test("Hide Subsplit Markers defaults on in Splits and can be saved off per component",()=>{
+ const fields=kind=>splitsSchema([],{},kind).find(group=>group.label==="Split Names").fields;
+ assert.equal(fields("splits").find(field=>field.key==="hideSubsplitMarkers")?.value,true);
+ assert.ok(!fields("subsplits").some(field=>field.key==="hideSubsplitMarkers"));
+ const layout=normalizeLayout({components:[
+  {kind:"splits"},
+  {kind:"splits",settings:{hideSubsplitMarkers:false}},
+  {kind:"subsplits"}
+ ]});
+ const restored=normalizeLayout(JSON.parse(serializeLayout(layout)));
+ assert.deepEqual(restored.components.map(c=>c.settings.hideSubsplitMarkers),[true,false,undefined]);
 });
 test("Visible range reserves final split, respects upcoming, pads short runs",()=>{
  const c=normalizeSplits({total:5,upcoming:1});

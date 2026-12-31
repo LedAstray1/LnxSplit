@@ -29,7 +29,7 @@ function projectedEntries(rows,index,c,capacity,browsePosition=null){
  const groups=sectionsFor(rows),current=Math.min(rows.length-1,index??0);
  const currentGroup=groups.findIndex(g=>g.start<=current&&g.end>=current);
  const manual=c.subMode==="contextual"&&Number.isFinite(browsePosition);
- const focus=manual?Math.max(0,Math.min(rows.length-1,Math.floor(browsePosition))):current;
+ const focus=manual?Math.max(0,Math.min(rows.length-1,Math.trunc(browsePosition))):current;
  const focusGroup=manual?groups.findIndex(g=>g.start<=focus&&g.end>=focus):currentGroup;
  const list=[];
  groups.forEach((g,gi)=>{
@@ -68,23 +68,49 @@ export function projectSubsplits(rows,index,phase,c,capacity=c.total,manualStart
 // section is expanded; all other groups remain summaries.
 export function subsplitScrollPlan(rows,index,c,capacity=c.total,browsePosition=null){
  const {list,active,settings,focusEntry,focusGroupStart,manual}=projectedEntries(rows,index,c,capacity,browsePosition);
- const range=splitScrollPlan(list.length,manual?focusEntry:active,settings,capacity);
- const lead=Math.max(0,range.slots-1-Math.min(settings.upcoming,range.slots-1));
- const fractional=manual?browsePosition-Math.floor(browsePosition):0;
- const scrollPosition=manual?Math.max(0,Math.min(range.maxStart,focusEntry-lead+fractional)):range.start;
- return {...range,focusGroupStart,scrollPosition,rows:range.rows.map(i=>i==null?null:list[i]),pinned:range.pinned==null?null:list[range.pinned]};
+ let reference=manual?focusEntry:active;
+ let entries=list,range=splitScrollPlan(list.length,reference,settings,capacity);
+ const group=list[reference]?.group;
+ const headerIndex=list.findIndex(e=>e.kind==="header"&&e.group===group);
+ const pinnedHeader=manual&&range.slots>1&&headerIndex>=0?list[headerIndex]:null;
+ if(pinnedHeader){
+  // The pinned header occupies a fixed row above the scrolling viewport.
+  entries=list.filter((_,i)=>i!==headerIndex);
+  reference--;
+  range=splitScrollPlan(entries.length,reference,settings,Math.min(capacity,c.total)-1);
+ }
+ const headerAhead=!pinnedHeader&&range.slots>1&&headerIndex>=0;
+ let start=headerAhead?Math.min(range.start,reference-1):range.start;
+ let browseRange=null;
+ if(manual&&group?.grouped){
+  // The pinned final split is outside the scrolling rows. Use its nearest
+  // sibling as the focus when browsing that final split.
+  const focus=Math.min(reference,(range.pinned??entries.length)-1);
+  if(entries[focus]?.kind==="split"&&entries[focus].group===group){
+   const first=headerAhead?1:0,last=range.slots-1;
+   const middle=Math.floor((first+last)/2);
+   const limit=position=>Math.max(0,Math.min(range.maxStart,position));
+   start=limit(focus-middle);
+   browseRange={
+    min:limit(focus-Math.min(last,middle+1)),
+    max:limit(focus-Math.max(first,middle-1)),
+   };
+  }
+ }
+ return {...range,start,browseRange,focusGroupStart,pinnedHeader,rows:range.rows.map(i=>i==null?null:entries[i]),pinned:range.pinned==null?null:entries[range.pinned]};
 }
-// Wheel deltas retain sub-row precision, but cannot skip over an entire
-// intermediate section in one event. A reverse scroll opens the previous one.
-export function advanceBrowsePosition(rows,position,pixels,rowHeight){
+export function advanceBrowsePosition(rows,position,direction){
  if(!rows.length)return 0;
- const max=rows.length-1,from=Math.max(0,Math.min(max,position??0));
- let next=Math.max(0,Math.min(max,from+pixels/Math.max(1,rowHeight)));
- const groups=sectionsFor(rows),groupAt=x=>groups.findIndex(g=>g.start<=Math.floor(x)&&g.end>=Math.floor(x));
- const prev=groupAt(from),target=groupAt(next);
- if(target>prev+1)next=groups[prev+1].start;
- else if(target<prev-1)next=groups[prev-1].end;
- return next;
+ return Math.max(0,Math.min(rows.length-1,(position??0)+Math.sign(direction)));
+}
+// A step starts from the existing viewport. After a section expands or
+// collapses, keep the focused split near the middle of the visible rows.
+export function browseScrollStart(plan,previousEntry,direction){
+ const mapped=projectedAnchorIndex(plan.rows,previousEntry);
+ if(mapped<0)return plan.start;
+ const start=Math.min(mapped,plan.maxStart);
+ const min=plan.browseRange?.min??0,max=plan.browseRange?.max??plan.maxStart;
+ return Math.max(min,Math.min(max,start+Math.sign(direction)));
 }
 // Preserve the visible row through both expansion and collapse of a section.
 export function projectedAnchorIndex(entries,anchor){

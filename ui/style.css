@@ -7,7 +7,7 @@ html.opaque-window,html.opaque-window body{background:#000}
 .lc-splits{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--row)}
 .lc-split-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;-ms-overflow-style:none;overscroll-behavior:contain}.lc-split-scroll::-webkit-scrollbar{display:none;width:0;height:0}
 .lc-last-split{flex-shrink:0}.lc-last-split:empty{display:none}
-.split{height:var(--row-size);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(calc(54 * var(--layout-px,1px)),auto);gap:calc(9 * var(--layout-px,1px));align-items:center;padding:0 calc(11 * var(--layout-px,1px));background:var(--row);font-variant-numeric:tabular-nums;white-space:nowrap}
+.split{height:var(--split-height,var(--row-size));position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(calc(54 * var(--layout-px,1px)),auto);gap:calc(9 * var(--layout-px,1px));align-items:center;padding:0 calc(11 * var(--layout-px,1px));background:var(--row);font-variant-numeric:tabular-nums;white-space:nowrap}
 .split.alternate{background:var(--alternate)}.split.current{background:var(--active);box-shadow:inset calc(2 * var(--layout-px,1px)) 0 #bcbcbc}.split-name{overflow:hidden;text-overflow:ellipsis}.split-name.sub{padding-left:calc(12 * var(--layout-px,1px))}.delta,.split-time{text-align:right}.delta{font-size:calc(12 * var(--layout-px,1px));min-width:calc(44 * var(--layout-px,1px))}.split-time{min-width:calc(55 * var(--layout-px,1px))}.ahead{color:var(--ahead)}.behind{color:var(--behind)}
 .lc-clock{display:flex;align-items:baseline;justify-content:flex-end;background:var(--base);padding:calc(5 * var(--layout-px,1px)) calc(10 * var(--layout-px,1px)) calc(3 * var(--layout-px,1px));font-variant-numeric:tabular-nums;line-height:1.08;white-space:nowrap;flex-shrink:0;letter-spacing:-.055em;font-weight:650}
 .lc-clock-main{font-size:min(var(--timer-size),20vw)}.lc-clock-fraction{font-size:min(calc(var(--timer-size)*.59),11vw);letter-spacing:-.025em}.lc-clock.paused{color:var(--muted)}
@@ -71,14 +71,18 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .layout-settings-tabs button[aria-selected=true]{background:#3c3c3c;border-bottom-color:#aaa}
 .layout-settings-tabs button:hover{background:#333}
 /* Splits component: all presentation belongs to the individual instance. */
-.lc-split-header{height:calc(22 * var(--layout-px,1px));flex-shrink:0;display:grid;align-items:center;gap:calc(9 * var(--layout-px,1px));padding:0 calc(11 * var(--layout-px,1px));font-size:calc(11 * var(--layout-px,1px));text-align:right;white-space:nowrap;overflow:hidden;border-bottom:calc(1 * var(--layout-px,1px)) solid #7776}
+.lc-split-header{height:var(--split-column-height);flex-shrink:0;display:grid;align-items:center;gap:calc(9 * var(--layout-px,1px));padding:0 calc(11 * var(--layout-px,1px));font-size:calc(11 * var(--layout-px,1px));text-align:right;white-space:nowrap;overflow:hidden;border-bottom:calc(1 * var(--layout-px,1px)) solid #7776}
 .lc-split-header[hidden]{display:none}.lc-split-header span{min-width:calc(44 * var(--layout-px,1px));overflow:hidden;text-overflow:ellipsis}
-.split{box-sizing:border-box;min-height:0}.split.current{box-shadow:none}:is(.split,.split-section-header).thin-separator{border-bottom:calc(1 * var(--layout-px,1px)) solid var(--thinSeparators,#8883)}:is(.lc-last-split,.split).last-separator{border-top:calc(1 * var(--layout-px,1px)) solid var(--separators,#777)}
+.split{box-sizing:border-box;min-height:0}.split.current{box-shadow:none}
+:is(.split,.split-section-header).thin-separator::after,.split.last-separator::before{content:"";position:absolute;left:0;right:0;height:var(--split-divider-height,1px);pointer-events:none}
+:is(.split,.split-section-header).thin-separator::after{bottom:0;background:var(--thinSeparators,#8883)}
+.split.last-separator::before{top:0;background:var(--separators,#777)}
+.lc-last-split.last-separator{border-top:var(--split-divider-height,1px) solid var(--separators,#777)}
 .split-name{display:flex;align-items:center;gap:calc(5 * var(--layout-px,1px));min-width:0}.split-name-text{overflow:hidden;text-overflow:ellipsis;min-width:0}.split-name-text.abbreviate{font-stretch:condensed}
 .split-icon{object-fit:contain;flex-shrink:0}.split-icon.shadow{filter:drop-shadow(calc(1 * var(--layout-px,1px)) calc(1 * var(--layout-px,1px)) calc(2 * var(--layout-px,1px)) #000b)}
 .split-column{min-width:calc(44 * var(--layout-px,1px));text-align:right;overflow:hidden;text-overflow:clip;font-variant-numeric:tabular-nums}.split-column.split-time{min-width:calc(55 * var(--layout-px,1px))}
 .split.two-rows{grid-template-rows:1fr 1fr;gap:0 calc(9 * var(--layout-px,1px))}.split.two-rows .split-name{grid-column:1/-1;grid-row:1}.split.two-rows .split-column{grid-row:2}
-.split-section-header{box-sizing:border-box;display:flex;align-items:center;gap:calc(8 * var(--layout-px,1px));padding:0 calc(11 * var(--layout-px,1px));white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;font-weight:600}
+.split-section-header{height:var(--split-height,var(--row-size));position:relative;box-sizing:border-box;display:flex;align-items:center;gap:calc(8 * var(--layout-px,1px));padding:0 calc(11 * var(--layout-px,1px));white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;font-weight:600}
 .section-heading{display:flex;align-items:center;gap:calc(5 * var(--layout-px,1px));min-width:0;flex:1}.section-heading>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .section-values{display:flex;gap:calc(8 * var(--layout-px,1px));align-items:baseline;flex-shrink:0}.section-total{font-size:calc(14 * var(--layout-px,1px))}.section-timer{font-size:calc(15 * var(--layout-px,1px))}
 .section-gradient{background:linear-gradient(to bottom,#fff6,transparent 45%,#0003),linear-gradient(currentColor,currentColor);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
@@ -88,6 +92,8 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .split-column,.split-column.split-time,.lc-split-header span{min-width:0}
 .split-name-text{flex:1 1 auto}
 .split-section-header{padding-left:calc(9 * var(--layout-px,1px));padding-right:calc(9 * var(--layout-px,1px))}
+.lc-browse-section-header{flex:none}
+.sticky-section-headers .split-section>.split-section-header{position:sticky;top:0;z-index:1}
 .lc-split-scroll{overflow-anchor:none;scroll-behavior:auto}
 
 /* One native-style fill row in the browser preview, with only applicable colors. */

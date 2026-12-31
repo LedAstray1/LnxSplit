@@ -14,10 +14,10 @@ import {possibleTimeSaveSchema,possibleTimeSaveSettings,possibleTimeSaveHeight,p
 import {deltaSchema,deltaSettings,deltaHeight,deltaComponent} from "./delta-model.js";
 import {currentComparisonSchema,currentComparisonSettings,currentComparisonHeight,currentComparison} from "./current-comparison-model.js";
 import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,comparisonTime} from "./comparison-time-model.js";
-import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,sectionTimes,reserveBlankIcon,detailedTimerAnnotations} from "./subsplits-model.js";
-import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,columnValue,formatColumn,isSplitList} from "./splits-model.js";
+import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,browseScrollStart,splitName,sectionTimes,reserveBlankIcon,detailedTimerAnnotations} from "./subsplits-model.js";
+import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,splitWheelSteps,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,parseTime} from "./preview-engine.js";
-import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,runLayoutHeight,layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS,scaledPx,scaledPixels} from "./window-model.js";
+import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,splitGridMetrics,runLayoutHeight,layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS,scaledPx,scaledPixels} from "./window-model.js";
 import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout,serializeLayout,LAYOUT_EXTENSION} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs,defaultLayoutDraft} from "./layout-edit-session.js";
@@ -52,20 +52,26 @@ function applyVisibility(){
    for(const m of mounted){m.iconObserver?.disconnect();m.labelObserver?.disconnect();}
    mounted=entries.map(c=>{
      const m={kind:c.kind,spec:c,el:$("component-"+(c.kind==="subsplits"?"splits":c.kind)).content.firstElementChild.cloneNode(true)};
+     if(m.kind==="subsplits"){
+       const scroll=m.el.querySelector(".lc-split-scroll");
+       scroll.addEventListener("scroll",()=>clipStickySectionRows(m,scroll),{passive:true});
+     }
      if(isSplitList(m.kind))m.el.addEventListener("wheel",e=>{
        if(e.ctrlKey||!view||!m.listSettings||!e.deltaY)return;
        const scroll=m.el.querySelector(".lc-split-scroll"),c=m.listSettings;
+       e.preventDefault();
+       const top=wheelPixels(e.deltaY,e.deltaMode,m.rowHeight,scroll.clientHeight);
+       const {steps,remainder}=splitWheelSteps(top,m.rowHeight,m.wheelRemainder);
+       m.wheelRemainder=remainder;
+       if(!steps)return;
        m.manualScrolling=true;
-       const rowHeight=pixels(c.height),top=wheelPixels(e.deltaY,e.deltaMode,rowHeight,scroll.clientHeight);
        if(m.kind==="subsplits"&&c.subMode==="contextual"){
-         e.preventDefault();
-         // The browse cursor moves in raw-split coordinates rather than in
-         // collapsed display rows, so a new group replaces the old one.
          const before=m.browsePosition??Math.min(view.rows.length-1,view.index??0);
-         m.browsePosition=advanceBrowsePosition(view.rows,before,top,rowHeight);
-         renderSplits(m,view,m.rowKey,true);
-       }else if(!scroll.contains(e.target)){
-         e.preventDefault();scroll.scrollBy({top,behavior:"smooth"});
+         m.browsePosition=advanceBrowsePosition(view.rows,before,steps);
+         renderSplits(m,view,m.rowKey,steps);
+       }else{
+         const index=Math.max(0,Math.min(m.maxScrollRow,m.scrollRow+steps));
+         if(index!==m.scrollRow)scrollToSplitRow(m,scroll,index,true);
        }
      },{passive:false});
      return m;
@@ -337,18 +343,20 @@ function fitSplitColumns(m,c){
 function createSplitRow(r,i,v,c,entry=null){
  const row=document.createElement("div"),active=i!=null&&v.index!=null&&(entry?.activeIndex??i)===v.index&&v.phase!=="Ended",position=active?"Current":v.index!=null&&i<v.index?"Before":"After";
  row.className="split"+(i%2?" alternate":"")+(active?" current":"")+(c.twoRows?" two-rows":"");
- row.style.height=px(c.height);
  if(c.thinSeparators)row.classList.add("thin-separator");
  row.style.background=active?splitBackground(c.currentMode,c.currentColor,c.currentColor2):c.backgroundMode==="alternating"?(i%2?c.backgroundColor2:c.backgroundColor):"transparent";
  row.dataset.index=i??"";
  if(entry){row.dataset.activeIndex=entry.activeIndex;if(entry.collapsed)row.dataset.groupStart=entry.group.start;}
  if(entry&&entry.group.grouped&&!entry.collapsed&&c.subOverride&&!active)row.style.background=splitBackground(c.subBgMode,c.subBgColor,c.subBgColor2);
- const name=document.createElement("span");name.className="split-name"+((entry?entry.indent:r?.name.startsWith("-"))?" sub":"");
+ const rawName=r?.name??"";
+ const displayName=entry?.name??(c.hideSubsplitMarkers?splitName(rawName).name:rawName);
+ const indent=entry?entry.indent:!c.hideSubsplitMarkers&&rawName.startsWith("-");
+ const name=document.createElement("span");name.className="split-name"+(indent?" sub":"");
  const blankIcon=reserveBlankIcon(entry,c);
  if(r&&c.icons&&!entry?.hideIcon&&(r.iconId!=null||blankIcon)){
   const img=document.createElement("img");img.className="split-icon";img.hidden=!blankIcon;img.style.visibility="hidden";img.alt="";img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100/(c.twoRows?2:1)));if(c.iconShadows)img.classList.add("shadow");if(r.iconId==null){img.classList.add("empty-icon");img.removeAttribute("src");}name.append(img);fetchRowIcon(img,i,r.iconId);
  }
- const label=document.createElement("span");label.className="split-name-text";label.textContent=entry?.name??r?.name??"";if(r&&c.abbreviate)label.classList.add("abbreviate");
+ const label=document.createElement("span");label.className="split-name-text";label.textContent=displayName;if(r&&c.abbreviate)label.classList.add("abbreviate");
  name.append(label);if(c.nameOverride)name.style.color=c["name"+position];row.append(name);
  for(const [j,column] of c.columns.entries()){
   const cell=document.createElement("span");cell.className="split-column";cell.dataset.column=j;if(c.twoRows)cell.style.gridColumn=String(j+2);row.append(cell);
@@ -356,7 +364,7 @@ function createSplitRow(r,i,v,c,entry=null){
  if(r)updateSplitValues(row,i,v,c,position);
  if(r&&c.abbreviate)requestAnimationFrame(()=>{
    if(!label.isConnected||label.scrollWidth<=label.clientWidth)return;
-   const words=(entry?.name??r.name).trim().split(/\s+/);
+   const words=displayName.trim().split(/\s+/);
    if(words.length>1){for(let j=0;j<words.length-1;j++){if(words[j].length>2)words[j]=words[j][0]+".";label.textContent=words.join(" ");if(label.scrollWidth<=label.clientWidth)break;}}
  });
  return row;
@@ -376,7 +384,7 @@ function updateSplitValues(row,i,v,c,position){
  return changed;
 }
 function createSectionHeader(entry,v,c){
- const row=document.createElement("div");row.className="split-section-header";row.style.height=px(c.height);row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
+ const row=document.createElement("div");row.className="split-section-header";row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
  if(c.thinSeparators)row.classList.add("thin-separator");
  const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
  if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100));if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
@@ -394,51 +402,126 @@ function updateSectionHeader(row,group,v,c){
  target.style.color=t.overrun!=null?"var(--behind)":c.sectionTextOverride?c.sectionTimeColor:"";
  timer.hidden=!c.sectionTimer||!t.active||t.live==null;timer.textContent=t.live==null?"":timerParts(t.live,"compact",c.sectionTimerAccuracy).join("");
 }
-function renderSplits(m,v,rowKey,browseMoved=false){
+function splitScrollContent(entries,makeRow){
+ const content=document.createDocumentFragment();
+ let sectionRows=null,group=null;
+ for(const entry of entries){
+  const row=makeRow(entry);
+  if(entry?.kind==="header"){
+   const section=document.createElement("div");
+   section.className="split-section";
+   sectionRows=document.createElement("div");
+   section.append(row,sectionRows);
+   group=entry.group;
+   content.append(section);
+  }else{
+   if(entry?.group!==group){
+    sectionRows=null;
+    group=null;
+   }
+   (sectionRows??content).append(row);
+  }
+ }
+ return content;
+}
+function clipStickySectionRows(m,scroll){
+ let clippedRows=null,overlap=0;
+ if(scroll.classList.contains("sticky-section-headers")){
+  const top=scroll.getBoundingClientRect().top;
+  for(const section of scroll.querySelectorAll(".split-section")){
+   const bounds=section.getBoundingClientRect();
+   if(bounds.top>top)break;
+   if(bounds.bottom<=top)continue;
+   const [header,rows]=section.children;
+   overlap=header.getBoundingClientRect().bottom-rows.getBoundingClientRect().top;
+   if(overlap>0)clippedRows=rows;
+   break;
+  }
+ }
+ // Clip only the covered part of the rows, preserving the header's opacity.
+ if(m.clippedSectionRows&&m.clippedSectionRows!==clippedRows)m.clippedSectionRows.style.clipPath="";
+ if(clippedRows)clippedRows.style.clipPath=`inset(${overlap}px 0 0)`;
+ m.clippedSectionRows=clippedRows;
+}
+function scrollToSplitRow(m,scroll,index,smooth=false){
+ const top=index*m.rowHeight;
+ // Store the destination so rapid wheel steps never use an in-between row.
+ m.scrollRow=index;
+ if(smooth&&!window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+  scroll.scrollTo({top,behavior:"smooth"});
+ }else scroll.scrollTop=top;
+ if(m.kind==="subsplits")clipStickySectionRows(m,scroll);
+}
+function renderSplits(m,v,rowKey,browseStep=0){
  const sub=m.kind==="subsplits",c=normalizeSplits(m.spec.settings,settings,m.kind),el=m.el,scroll=el.querySelector(".lc-split-scroll"),pin=el.querySelector(".lc-last-split"),header=el.querySelector(".lc-split-header");
- const scale=displayScale(),rowHeight=pixels(c.height);
- const oldTop=scroll.scrollTop,oldHeight=m.renderedRowHeight??rowHeight,oldEntries=m.scrollEntries;
+ const scale=displayScale(),{rowHeight,columnHeight,dividerHeight}=splitGridMetrics(c,scale);
+ const oldEntries=m.scrollEntries;
+ const oldHeight=m.rowHeight,oldTop=scroll.scrollTop;
  el.style.background=c.backgroundMode==="alternating"?c.backgroundColor:splitBackground(c.backgroundMode,c.backgroundColor,c.backgroundColor2);
- el.style.setProperty("--split-height",px(c.height));
+ el.style.setProperty("--split-height",rowHeight+"px");
+ el.style.setProperty("--split-column-height",columnHeight+"px");
+ el.style.setProperty("--split-divider-height",dividerHeight+"px");
  el.style.flexBasis=px(splitAreaHeight(c));
  const height=el.offsetHeight,capacity=height>0?splitCapacity(c,height,scale):c.total;
  const anchor=JSON.stringify([v.path,v.game,v.category,v.rows.length,v.index,v.phase==="NotRunning",c.subMode,c.onlyCurrent,c.sectionHeader,c.minSectionsBefore]);
  const reset=m.scrollAnchor!==anchor;
- if(reset){m.scrollAnchor=anchor;m.manualScrolling=false;m.browsePosition=null;}
+ if(reset){m.scrollAnchor=anchor;m.manualScrolling=false;m.browsePosition=null;m.wheelRemainder=0;}
  const browse=sub&&c.subMode==="contextual"&&m.manualScrolling&&Number.isFinite(m.browsePosition);
  const plan=sub?subsplitScrollPlan(v.rows,v.index,c,capacity,browse?m.browsePosition:null):splitScrollPlan(v.rows.length,v.index,c,capacity);
- m.rowKey=rowKey;m.listSettings=c;m.renderedRowHeight=rowHeight;
+ m.rowKey=rowKey;m.listSettings=c;m.rowHeight=rowHeight;m.maxScrollRow=plan.maxStart;
+ const start=browse&&browseStep?browseScrollStart(plan,oldEntries?.[m.scrollRow],browseStep):plan.start;
  const key=JSON.stringify([rowKey,c,capacity,scale,settings.textFont,settings.timesFont,settings.textFontSize,settings.timesFontSize,settings.useSystemFonts,settings.textSystemStyle,settings.timesSystemStyle,settings.textSystemSize,settings.timesSystemSize,systemFontFamily,browse?plan.focusGroupStart:null]);
+ const pinnedHeader=plan.pinnedHeader;
  const makeRow=entry=>entry==null?createSplitRow(null,null,v,c):sub?entry.kind==="header"?createSectionHeader(entry,v,c):createSplitRow(v.rows[entry.i],entry.i,v,c,entry):createSplitRow(v.rows[entry],entry,v,c);
+ if(key===m.splitKey&&browse&&browseStep&&start!==m.scrollRow)scrollToSplitRow(m,scroll,start,true);
  if(key!==m.splitKey){
   m.splitKey=key;header.hidden=!c.columnLabels;header.style.color=c.labelColor;
   const spacer=document.createElement("span");header.replaceChildren(spacer,...c.columns.map(column=>{const s=document.createElement("span");s.textContent=column.name;return s;}));
   // Render the full projected list inside a fixed-height scroll viewport.
   // The final split always stays outside that scroll container.
-  scroll.style.maxHeight=px(plan.slots*c.height);
+  scroll.style.maxHeight=plan.slots*rowHeight+"px";
   scroll.style.flex=plan.pinned!=null&&!c.lockLast?"0 1 auto":"1 1 auto";
   pin.style.marginTop=plan.pinned!=null&&c.lockLast?"auto":"0";
-  scroll.replaceChildren(...plan.rows.map(makeRow));
+  const pinnedSection=el.querySelector(".lc-browse-section-header");
+  pinnedSection.replaceChildren(...(pinnedHeader?[createSectionHeader(pinnedHeader,v,c)]:[]));
+  pinnedSection.hidden=!pinnedHeader;
+  scroll.classList.toggle("sticky-section-headers",sub&&plan.slots>1&&!pinnedHeader);
+  scroll.replaceChildren(splitScrollContent(plan.rows,makeRow));
   pin.replaceChildren(...(plan.pinned!=null?[makeRow(plan.pinned)]:[]));
   pin.classList.toggle("last-separator",c.lastSeparator&&c.lockLast&&plan.pinned!=null);
   if(c.lastSeparator&&v.rows.length>1){
     if(plan.pinned!=null&&!c.lockLast)pin.firstElementChild?.classList.add("last-separator");
     else if(plan.pinned==null)scroll.querySelector(`[data-index="${v.rows.length-1}"]`)?.classList.add("last-separator");
   }
-  // On expansion, a collapsed section maps to the matching header or first
-  // child. Preserve fractional scroll offset, even across a layout refresh.
-  if(m.manualScrolling&&!reset&&oldEntries){
-    const oldIndex=Math.floor(oldTop/oldHeight),oldEntry=oldEntries[oldIndex],offset=oldTop-oldIndex*oldHeight;
-    const mapped=sub?projectedAnchorIndex(plan.rows,oldEntry):plan.rows.indexOf(oldEntry);
-    scroll.scrollTop=mapped>=0?mapped*rowHeight+Math.min(offset/oldHeight*rowHeight,Math.max(0,rowHeight-1)):oldTop/oldHeight*rowHeight;
-  }else scroll.scrollTop=plan.start*rowHeight;
+  let restoredStart=start;
+  if(m.manualScrolling&&!reset&&!browseStep&&oldEntries){
+   const previous=oldEntries[m.scrollRow];
+   if(browse)restoredStart=browseScrollStart(plan,previous,0);
+   else{
+    const mapped=sub?projectedAnchorIndex(plan.rows,previous):plan.rows.indexOf(previous);
+    if(mapped>=0)restoredStart=Math.min(plan.maxStart,mapped);
+   }
+  }
+  // Section changes replace the scrolling rows. Start from the remapped
+  // visible row and keep the animation near its new grid position.
+  let smooth=false;
+  if(browse&&browseStep&&oldEntries&&oldHeight){
+   const oldIndex=Math.floor(oldTop/oldHeight);
+   const mapped=projectedAnchorIndex(plan.rows,oldEntries[oldIndex]);
+   if(mapped>=0){
+    const top=restoredStart*rowHeight;
+    const previousTop=(mapped+oldTop/oldHeight-oldIndex)*rowHeight;
+    scroll.scrollTop=Math.max(0,Math.min(top+rowHeight,Math.max(top-rowHeight,previousTop)));
+    smooth=true;
+   }
+  }
+  scrollToSplitRow(m,scroll,restoredStart,smooth);
   m.scrollEntries=plan.rows;
   fitSplitColumns(m,c);observeRowIcons(m);
  }else if(v.index!=null&&v.phase!=="Ended"){
   const row=el.querySelector(sub?`[data-active-index="${v.index}"]`:`[data-index="${v.index}"]`);if(row&&updateSplitValues(row,+row.dataset.index,v,c,"Current"))fitSplitColumns(m,c);
   if(sub)for(const row of el.querySelectorAll(".split-section-header"))updateSectionHeader(row,{start:+row.dataset.sectionStart,end:+row.dataset.sectionEnd},v,c);
  }
- if(browse&&browseMoved)scroll.scrollTo({top:plan.scrollPosition*rowHeight,behavior:"smooth"});
 }
 function fontStyle(el,font){
  const match=font.match(/\s+(\d+(?:\.\d+)?)$/),size=match?Number(match[1]):10;

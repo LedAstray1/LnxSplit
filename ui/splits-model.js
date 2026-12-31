@@ -21,7 +21,9 @@ export function splitsSchema(comparisons=[],layout={},kind="splits"){
  num("total","Total Splits",kind==="subsplits"?8:10,1,200),num("upcoming","Upcoming Splits",1,0,199),
  check("thinSeparators","Show Thin Separators",kind!=="subsplits"),check("lastSeparator","Show Separator Before Last Split",true),check("alwaysLast","Always Show Last Split",true),check("fillBlank","Fill with Blank Space if Not Enough Splits",true),check("lockLast","Lock Last Split to Bottom",true,{depends:["alwaysLast",true]}),check("twoRows","Display 2 Rows",false),num("height","Split Height",layout.rowSize||32,16,100,"slider"),
  ...backgroundRow("Current Split Background Color",sel("currentMode","Current Split Background Type","plain",bg.filter(([k])=>k!=="alternating")),col("currentColor","Current Split Background Color",layout.active||"#4b4b4b"),col("currentColor2","Second Color","#313131"))]},
- {label:"Split Names",fields:[check("abbreviate","Automatically Abbreviate Names If Necessary",false),...colors("name")]},
+ {label:"Split Names",fields:[
+   ...(kind==="splits"?[check("hideSubsplitMarkers","Hide Subsplit Markers",true)]:[]),
+   check("abbreviate","Automatically Abbreviate Names If Necessary",false),...colors("name")]},
  {label:"Icons",fields:[check("icons","Display Icons",true),check("iconShadows","Show Icon Shadows",true,{depends:["icons",true]}),{...num("iconSize","Size",75,10,100,"slider"),depends:["icons",true]}]},
  {label:"Deltas",fields:[check("dropDecimals","Drop Decimals When More Than 1 Minute",true),sel("deltaAccuracy","Accuracy","1",accuracy),check("liveOverride","Override Live Delta Color",false),col("liveColor","Live Delta Color",text,["liveOverride",true])]},
  {label:"Split Times",fields:[...colors("time"),sel("timeAccuracy","Accuracy","0",accuracy)]},
@@ -86,6 +88,12 @@ export function splitScrollPlan(count,index,c,capacity=c.total){
 }
 export function wheelPixels(delta,mode,rowHeight,pageHeight){
  return mode===1?delta*rowHeight:mode===2?delta*pageHeight:delta;
+}
+export function splitWheelSteps(delta,rowHeight,remainder=0){
+ const carried=Math.sign(remainder)===Math.sign(delta)?remainder:0;
+ const distance=carried+delta/Math.max(1,rowHeight);
+ if(Math.abs(distance)<1)return {steps:0,remainder:distance};
+ return {steps:Math.sign(distance),remainder:0};
 }
 const diff=(a,b)=>a==null||b==null?null:a-b;
 const data=(r,method)=>r?.times?.[method==="GameTime"?"gameTime":"realTime"];
