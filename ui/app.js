@@ -377,6 +377,7 @@ function updateSplitValues(row,i,v,c,position){
 }
 function createSectionHeader(entry,v,c){
  const row=document.createElement("div");row.className="split-section-header";row.style.height=px(c.height);row.style.background=splitBackground(c.sectionBgMode,c.sectionBg,c.sectionBg2);
+ if(c.thinSeparators)row.classList.add("thin-separator");
  const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
  if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100));if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
  const label=document.createElement("span");label.textContent=c.sectionName?entry.name:"";name.append(label);
@@ -419,7 +420,7 @@ function renderSplits(m,v,rowKey,browseMoved=false){
   pin.style.marginTop=plan.pinned!=null&&c.lockLast?"auto":"0";
   scroll.replaceChildren(...plan.rows.map(makeRow));
   pin.replaceChildren(...(plan.pinned!=null?[makeRow(plan.pinned)]:[]));
-  pin.style.borderTop=c.lastSeparator&&c.lockLast?(px(1)+" solid #666"):"none";
+  pin.classList.toggle("last-separator",c.lastSeparator&&c.lockLast&&plan.pinned!=null);
   if(c.lastSeparator&&v.rows.length>1){
     if(plan.pinned!=null&&!c.lockLast)pin.firstElementChild?.classList.add("last-separator");
     else if(plan.pinned==null)scroll.querySelector(`[data-index="${v.rows.length-1}"]`)?.classList.add("last-separator");
