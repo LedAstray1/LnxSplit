@@ -1,6 +1,6 @@
 // Comparison Time is an information component. The timer engine already
 // provides every comparison's split and single-segment time for both methods.
-import {layoutFont,GLOBAL_DEFAULTS} from "./global-layout-model.js";
+import {layoutFont,GLOBAL_DEFAULTS,layoutMetricHeight} from "./global-layout-model.js";
 import {backgroundRow,selectedMethod,timerParts} from "./timer-model.js";
 import {comparisonOptions,methods} from "./splits-model.js";
 const f=(key,label,kind,value,extra={})=>({key,label,kind,value,...extra});
@@ -34,9 +34,9 @@ export function comparisonTimeSettings(raw={},layout={}){
  }
  return out;
 }
-export function comparisonTimeHeight(c,layout=GLOBAL_DEFAULTS,lineHeight=1.1){
+export function comparisonTimeHeight(c,layout=GLOBAL_DEFAULTS){
  const text=layoutFont(layout,"text").size,time=layoutFont(layout,"times").size;
- return c.twoRows?Math.max(48,Math.ceil((text+time)*lineHeight+8)):Math.max(28,Math.ceil(Math.max(text,time)*lineHeight+8));
+ return layoutMetricHeight(c.twoRows,text,time);
 }
 
 export function comparisonTime(view,c){

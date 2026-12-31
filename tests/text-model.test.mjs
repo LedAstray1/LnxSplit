@@ -31,7 +31,7 @@ test("independent settings and font overrides preserve inheritance and sizing",(
  assert.equal(textFont(c,"left",layout).style,"italic");
  assert.equal(textFont(c,"right",layout).family,"serif");
  assert.equal(textFont(c,"right",layout).size,24);
- assert.equal(textHeight(c,layout),44);assert.equal(textHeight({...c,twoRows:true},layout),70);
+ assert.equal(textHeight(c,layout),48);assert.equal(textHeight({...c,twoRows:true},layout),78);
  assert.equal(fieldEnabled(by("leftFont"),c),true);assert.equal(fieldEnabled(by("rightFont"),c),false);
  assert.equal(fieldEnabled(by("leftColor"),c),false);assert.equal(fieldEnabled(by("rightColor"),c),true);
  assert.equal(fieldVisible(by("rightText"),c),true);assert.equal(fieldVisible(by("variableName"),c),false);

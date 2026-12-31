@@ -95,6 +95,14 @@ export function layoutFont(layout,role,systemFamily="system-ui"){
  const pt=layout[role+"SystemSize"]||GLOBAL_DEFAULTS[role+"SystemSize"];
  return {family:systemFamily,weight,style:italic?"italic":"normal",size:Math.min(role==="timer"?96:40,Math.max(8,pt*4/3))};
 }
+// All layout labels use the same line box. Metric components reserve room
+// for it in both the webview and the native layout editor.
+export const LAYOUT_TEXT_LINE_HEIGHT=1.25;
+export function layoutMetricHeight(twoRows,leftSize,rightSize){
+ const fontSize=twoRows?leftSize+rightSize:Math.max(leftSize,rightSize);
+ return Math.max(twoRows?48:28,Math.ceil(fontSize*LAYOUT_TEXT_LINE_HEIGHT+8));
+}
+
 export const timerFontScale=layout=>layoutFont(layout,"timer").size/48;
 export function glyphEffects(layout,scale=1){
  const hex=layout.textOutlines||GLOBAL_DEFAULTS.textOutlines;

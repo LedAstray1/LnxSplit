@@ -12,7 +12,7 @@ test("Title preserves default no counters, game and category, and icon-aware ali
  assert.equal(titleComponent({...v,gameIconId:0},c).alignment,"left");
  assert.equal(titleComponent({...v,gameIconId:0},{...c,showIcon:false}).alignment,"center");
  assert.equal(titleComponent({...v,gameIconId:0},{...c,alignment:"right"}).alignment,"right");
- assert.equal(titleHeight(c,{},v),51);
+ assert.equal(titleHeight(c,{},v),52);
 });
 test("new Title components default to vertical gradient without replacing saved custom fills",()=>{
  assert.equal(titleSettings().backgroundMode,"vertical");
@@ -40,7 +40,7 @@ test("Title font, colors, and fill controls are independent and height follows f
  const c=titleSettings({overrideFont:true,font:"Serif Italic 24",overrideColor:true,color:"#aabbcc",backgroundMode:"vertical"},layout);
  assert.equal(titleFont(c,layout).size,32);
  assert.equal(titleFont(c,layout).style,"italic");
- assert.equal(titleHeight(c,layout,v),89);
+ assert.equal(titleHeight(c,layout,v),92);
  assert.equal(titleFont({...c,overrideFont:false},layout).size,24);
  const fields=titleSchema(layout).flatMap(g=>g.fields),by=k=>fields.find(f=>f.key===k);
  assert.equal(fieldEnabled(by("font"),c),true);

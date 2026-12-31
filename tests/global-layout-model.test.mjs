@@ -162,7 +162,7 @@ test("custom font sizes migrate from descriptions and are independently adjustab
  const resized=normalizeLayout({...custom,timerFontSize:48,timesFontSize:24,textFontSize:24});
  assert.equal(layoutFont(resized,"timer").size,64);
  assert.equal(layoutFont(resized,"text").family,"Noto Sans");
- assert.equal(comparisonTimeHeight({twoRows:true},resized),79);
+ assert.equal(comparisonTimeHeight({twoRows:true},resized),88);
  assert.equal(layoutFont({...resized,useSystemFonts:true},"timer").size,48);
  assert.equal(layoutFont({...resized,useSystemFonts:false,timerFont:"Other Regular 10"},"timer").size,64);
  assert.deepEqual(normalizeLayout(JSON.parse(JSON.stringify(resized))),resized);

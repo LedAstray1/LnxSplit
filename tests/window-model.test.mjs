@@ -29,9 +29,10 @@ test("compact formatting keeps the decimal separator",()=>{
  assert.equal(compactParts(timeParts(59.99)).join(""),"59.99");
 });
 
-import {splitAreaHeight,splitCapacity,splitGridMetrics,runLayoutHeight} from "../ui/window-model.js";
+import {splitAreaHeight,splitCapacity,splitGridMetrics,splitLayoutSettings,detailedTimerHeight,runLayoutHeight} from "../ui/window-model.js";
 import {normalizeSplits,splitWindow} from "../ui/splits-model.js";
 import {normalizeLayout} from "../ui/layout-model.js";
+import {timerSettings} from "../ui/timer-model.js";
 test("default split rows are 32px but stored custom heights are preserved",()=>{
  assert.equal(normalizeSplits().height,32);
  assert.equal(normalizeLayout().components.find(c=>c.kind==="subsplits").settings.height,32);
@@ -137,4 +138,16 @@ test("fractional layout scales keep the split grid in whole CSS pixels",()=>{
  assert.ok(height<=scaledLayoutHeight(splitAreaHeight(c),scale));
  assert.equal(splitCapacity(c,height,scale),8);
  assert.equal(splitCapacity(c,height-rowHeight,scale),7);
+});
+
+
+test("split rows and Detailed Timer reserve room for large annotation fonts",()=>{
+ const layout=normalizeLayout({textFontSize:30,timesFontSize:18});
+ const splits=normalizeSplits({height:24});
+ assert.equal(splitLayoutSettings(splits,layout).height,52);
+ assert.equal(splitLayoutSettings({...splits,twoRows:true},layout).height,82);
+ assert.equal(splitLayoutSettings(normalizeSplits(),normalizeLayout()).height,32);
+ assert.equal(detailedTimerHeight(timerSettings("detailed"),layout),120);
+ const detailed=timerSettings("detailed",{labelFont:"Sans 30",timeFont:"Sans 24"});
+ assert.ok(detailedTimerHeight(detailed,layout)>detailed.height);
 });

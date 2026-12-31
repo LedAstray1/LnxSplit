@@ -32,7 +32,7 @@ export function previousSegmentSettings(raw={},layout={}){
  }
  return out;
 }
-export const previousSegmentHeight=(c,layout)=>comparisonTimeHeight(c,layout,1.25);
+export const previousSegmentHeight=comparisonTimeHeight;
 
 export function previousSegment(view,c){
  const rows=view.rows??[],key=view.method==="GameTime"?"gameTime":"realTime";

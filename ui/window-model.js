@@ -1,4 +1,5 @@
 // Layout helpers shared by the UI and regression tests.
+import {fontProperties,layoutFont,LAYOUT_TEXT_LINE_HEIGHT,timerFontScale} from "./global-layout-model.js";
 export const COMPACT_SIZE = { width:256, height:56 };
 export const RUN_SIZE = { width:320, height:420 };
 export function splitRows(rows) {
@@ -18,6 +19,22 @@ export function componentsFor(settings, hasRun) {
 // A header and a pinned-final separator are outside the row boxes.
 export function splitAreaOverhead(c) {
   return (c.columnLabels?22:0)+(c.alwaysLast&&c.lockLast&&c.lastSeparator&&c.total>1?1:0);
+}
+export function detailedTimerHeight(c,layout){
+  const scale=timerFontScale(layout);
+  const segmentRatio=c.segmentSize/100;
+  const mainClock=Math.max(25,(c.height-22)*(1-segmentRatio))*scale*1.08;
+  const segmentClock=Math.max(16,(c.height-22)*segmentRatio)*scale*1.08;
+  const name=c.showName?fontProperties(c.nameFont).size*LAYOUT_TEXT_LINE_HEIGHT:0;
+  const icon=c.displayIcon?c.iconSize:0;
+  const comparison=Math.max(fontProperties(c.labelFont).size,fontProperties(c.timeFont).size)*LAYOUT_TEXT_LINE_HEIGHT;
+  const comparisons=c.hideSecond?comparison:2*comparison+2;
+  return Math.ceil(Math.max(c.height*Math.max(1,scale),Math.max(name,icon,mainClock)+Math.max(comparisons,segmentClock)+13));
+}
+export function splitLayoutSettings(c,layout){
+  const text=layoutFont(layout,"text").size,time=layoutFont(layout,"times").size;
+  const fontSize=c.twoRows?text+time:Math.max(text,time);
+  return {...c,height:Math.max(c.height,Math.ceil(fontSize*LAYOUT_TEXT_LINE_HEIGHT+2))};
 }
 export function splitAreaHeight(c) {
   return c.total*c.height+splitAreaOverhead(c);

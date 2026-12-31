@@ -7,7 +7,7 @@ import {worldRecordSchema,worldRecordSettings,worldRecordHeight,worldRecordText,
 import {worldRecordQuery,createWorldRecordCache,browserSpeedrunGet} from "./world-record-api.js";
 import {totalPlaytimeSchema,totalPlaytimeSettings,totalPlaytimeHeight,totalPlaytime,previewHistoryPlaytime} from "./total-playtime-model.js";
 import {sumOfBestSchema,sumOfBestSettings,sumOfBestHeight,sumOfBest,fitSumOfBestLabel} from "./sum-of-best-model.js";
-import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,systemFontCss,layoutFont,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
+import {globalLayoutSchema,globalLayoutSettings,layoutOpacity,systemFontCss,fontProperties,layoutFont,LAYOUT_TEXT_LINE_HEIGHT,timerFontScale,glyphEffects,deltaColor,shouldIgnoreMouse} from "./global-layout-model.js";
 import {runPredictionSchema,runPredictionSettings,runPredictionHeight,runPrediction} from "./run-prediction-model.js";
 import {previousSegmentSchema,previousSegmentSettings,previousSegmentHeight,previousSegment} from "./previous-segment-model.js";
 import {possibleTimeSaveSchema,possibleTimeSaveSettings,possibleTimeSaveHeight,possibleTimeSave} from "./possible-time-save-model.js";
@@ -17,7 +17,7 @@ import {comparisonTimeSchema,comparisonTimeSettings,comparisonTimeHeight,compari
 import {subsplitScrollPlan,projectedAnchorIndex,advanceBrowsePosition,browseScrollStart,splitName,sectionTimes,reserveBlankIcon,detailedTimerAnnotations} from "./subsplits-model.js";
 import {splitsSchema,normalizeSplits,splitScrollPlan,wheelPixels,splitWheelSteps,columnValue,formatColumn,isSplitList} from "./splits-model.js";
 import {PreviewEngine,timeParts,parseTime} from "./preview-engine.js";
-import {COMPACT_SIZE,RUN_SIZE,compactParts,splitAreaHeight,splitCapacity,splitGridMetrics,runLayoutHeight,layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS,scaledPx,scaledPixels} from "./window-model.js";
+import {COMPACT_SIZE,RUN_SIZE,compactParts,detailedTimerHeight,splitAreaHeight,splitCapacity,splitGridMetrics,splitLayoutSettings,runLayoutHeight,layoutGeometry,scaledLayoutHeight,sizeWithAspect,SIZE_LIMITS,scaledPx,scaledPixels} from "./window-model.js";
 import {COMPONENT_GROUPS,componentLabel,componentMenuLabel,normalizeLayout,visibleComponents,moveComponent,appendComponent,supported,parseLegacyLayout,serializeLayout,LAYOUT_EXTENSION} from "./layout-model.js";
 import {isTimer,timerSchema,timerSettings,timerParts,segmentComparison,segmentComparisonText,comparisonDisplayLabel,timerClockColor,selectedMethod,fieldEnabled,fieldVisible} from "./timer-model.js";
 import {createLayoutEditSession,layoutSettingsTabs,defaultLayoutDraft} from "./layout-edit-session.js";
@@ -260,6 +260,7 @@ function applySizeStyle(hasRun){
  // a pre-rendered timer texture.
  el.style.removeProperty("transform");el.style.removeProperty("transform-origin");
  el.style.setProperty("--layout-px",scaledPx(1,scale));
+ el.style.setProperty("--layout-line-height",LAYOUT_TEXT_LINE_HEIGHT);
  el.style.setProperty("--text-filters",glyphEffects(settings,scale).filter);
  document.querySelector("#layout-text-outline feMorphology").setAttribute("radius",String(scale));
  el.style.setProperty("--layout-vw","1vw");
@@ -372,10 +373,10 @@ function createSplitRow(r,i,v,c,entry=null){
  if(r&&c.icons&&!entry?.hideIcon&&(r.iconId!=null||blankIcon)){
   const img=document.createElement("img");img.className="split-icon";img.hidden=!blankIcon;img.style.visibility="hidden";img.alt="";img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100/(c.twoRows?2:1)));if(c.iconShadows)img.classList.add("shadow");if(r.iconId==null){img.classList.add("empty-icon");img.removeAttribute("src");}name.append(img);fetchRowIcon(img,i,r.iconId);
  }
- const label=document.createElement("span");label.className="split-name-text";label.textContent=displayName;if(r&&c.abbreviate)label.classList.add("abbreviate");
+ const label=document.createElement("span");label.className="split-name-text layout-text-clip";label.textContent=displayName;if(r&&c.abbreviate)label.classList.add("abbreviate");
  name.append(label);if(c.nameOverride)name.style.color=c["name"+position];row.append(name);
  for(const [j,column] of c.columns.entries()){
-  const cell=document.createElement("span");cell.className="split-column";cell.dataset.column=j;if(c.twoRows)cell.style.gridColumn=String(j+2);row.append(cell);
+  const cell=document.createElement("span");cell.className="split-column layout-text-clip";cell.dataset.column=j;if(c.twoRows)cell.style.gridColumn=String(j+2);row.append(cell);
  }
  if(r)updateSplitValues(row,i,v,c,position);
  if(r&&c.abbreviate)requestAnimationFrame(()=>{
@@ -406,7 +407,7 @@ function createSectionHeader(entry,v,c){
  if(c.thinSeparators)row.classList.add("thin-separator");
  const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
  if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100));if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
- const label=document.createElement("span");label.textContent=c.sectionName?entry.name:"";name.append(label);
+ const label=document.createElement("span");label.className="layout-text-clip";label.textContent=c.sectionName?entry.name:"";name.append(label);
  const lead=document.createElement("span");lead.className="section-lead";lead.append(name);
  const target=document.createElement("span");target.className="section-total";if(c.sectionTextOverride)target.style.color=c.sectionTimeColor;
  const timer=document.createElement("span");timer.className="section-timer";timer.style.color=c.sectionTimerColor;timer.classList.toggle("section-gradient",c.sectionGradient);
@@ -492,7 +493,7 @@ function scrollToSplitRow(m,scroll,index,smooth=false){
  if(m.kind==="subsplits")clipStickySectionRows(m,scroll);
 }
 function renderSplits(m,v,rowKey,browseStep=0){
- const sub=m.kind==="subsplits",c=normalizeSplits(m.spec.settings,settings,m.kind),el=m.el,scroll=el.querySelector(".lc-split-scroll"),pin=el.querySelector(".lc-last-split"),header=el.querySelector(".lc-split-header");
+ const sub=m.kind==="subsplits",c=splitLayoutSettings(normalizeSplits(m.spec.settings,settings,m.kind),settings),el=m.el,scroll=el.querySelector(".lc-split-scroll"),pin=el.querySelector(".lc-last-split"),header=el.querySelector(".lc-split-header");
  const scale=displayScale(),{rowHeight,columnHeight,dividerHeight}=splitGridMetrics(c,scale);
  const oldEntries=m.scrollEntries;
  const oldHeight=m.rowHeight,oldTop=scroll.scrollTop;
@@ -515,7 +516,7 @@ function renderSplits(m,v,rowKey,browseStep=0){
  if(key===m.splitKey&&browse&&browseStep&&start!==m.scrollRow)scrollToSplitRow(m,scroll,start,true);
  if(key!==m.splitKey){
   m.splitKey=key;header.hidden=!c.columnLabels;header.style.color=c.labelColor;
-  const spacer=document.createElement("span");header.replaceChildren(spacer,...c.columns.map(column=>{const s=document.createElement("span");s.textContent=column.name;return s;}));
+  const spacer=document.createElement("span");header.replaceChildren(spacer,...c.columns.map(column=>{const s=document.createElement("span");s.className="layout-text-clip";s.textContent=column.name;return s;}));
   // Render the full projected list inside a fixed-height scroll viewport.
   // The final split always stays outside that scroll container.
   scroll.style.maxHeight=plan.slots*rowHeight+"px";
@@ -567,11 +568,11 @@ function renderSplits(m,v,rowKey,browseStep=0){
  }
 }
 function fontStyle(el,font){
- const match=font.match(/\s+(\d+(?:\.\d+)?)$/),size=match?Number(match[1]):10;
+ const match=font.match(/\s+(\d+(?:\.\d+)?)$/);
  let family=match?font.slice(0,match.index):font;
  const bold=/\b(?:Bold|Semibold|Heavy|Black)\b/i.test(family),italic=/\b(?:Italic|Oblique)\b/i.test(family);
  family=family.replace(/\b(?:Bold|Semibold|Heavy|Black|Italic|Oblique|Regular|Medium|Light)\b/gi,"").trim();
- el.style.fontFamily=family||"sans-serif";el.style.fontWeight=bold?"700":"400";el.style.fontStyle=italic?"italic":"normal";el.style.fontSize=px(size*4/3);
+ el.style.fontFamily=family||"sans-serif";el.style.fontWeight=bold?"700":"400";el.style.fontStyle=italic?"italic":"normal";el.style.fontSize=px(match?fontProperties(font).size:40/3);
 }
 function configureTimer(m){
  const c=m.settings=timerSettings(m.kind,{backgroundColor:settings.base,...m.spec.settings},settings.timerSize,view?.comparisons);
@@ -589,7 +590,7 @@ function configureTimer(m){
    el.classList.toggle("clock-centered",c.center);
  }else{
    // Reserve the same height before and during the run, regardless of annotations.
-   el.style.height=px(Math.ceil(c.height*Math.max(1,timerFontScale(settings))));
+   el.style.height=px(detailedTimerHeight(c,settings));
    setupClock(clock,Math.max(25,(c.height-22)*(1-c.segmentSize/100)),c.decimalSize,c.gradient);
    const segment=el.querySelector(".lc-segment-clock");setupClock(segment,Math.max(16,(c.height-22)*c.segmentSize/100),c.segmentDecimalSize,c.segmentGradient);
    const name=el.querySelector(".lc-detailed-name");fontStyle(name,c.nameFont);name.style.color=c.nameColor;
@@ -938,8 +939,9 @@ function previewTimerSettings(draft,selected,live,outerGlobal,onClose=()=>{}){
 function predictedLayoutHeight(layout,v){
  const metrics={comparisonTime:comparisonTimeHeight,currentComparison:currentComparisonHeight,delta:deltaHeight,possibleTimeSave:possibleTimeSaveHeight,previous:previousSegmentHeight,runPrediction:runPredictionHeight,sum:sumOfBestHeight,totalPlaytime:totalPlaytimeHeight,worldRecord:worldRecordHeight,text:textHeight};
  return Math.max(44,runLayoutHeight(visibleComponents(layout,true).map(c=>{
-  if(isSplitList(c.kind))return {kind:c.kind,settings:normalizeSplits(c.settings,layout,c.kind)};
-  const height=isTimer(c.kind)?Math.ceil(timerSettings(c.kind,c.settings,layout.timerSize).height*Math.max(1,timerFontScale(layout))):
+  if(isSplitList(c.kind))return {kind:c.kind,settings:splitLayoutSettings(normalizeSplits(c.settings,layout,c.kind),layout)};
+  const height=c.kind==="detailed"?detailedTimerHeight(timerSettings(c.kind,c.settings,layout.timerSize),layout):
+    isTimer(c.kind)?Math.ceil(timerSettings(c.kind,c.settings,layout.timerSize).height*Math.max(1,timerFontScale(layout))):
     c.kind==="title"?titleHeight(titleSettings(c.settings,layout),layout,v):c.kind==="graph"?graphHeight(c.settings):
     metrics[c.kind]?metrics[c.kind](c.settings,layout):c.kind==="separator"?1:c.kind==="blank"?12:0;
   return {kind:c.kind,height};

@@ -1,5 +1,5 @@
 import {backgroundRow} from "./timer-model.js";
-import {fontProperties,layoutFont,GLOBAL_DEFAULTS} from "./global-layout-model.js";
+import {fontProperties,layoutFont,GLOBAL_DEFAULTS,LAYOUT_TEXT_LINE_HEIGHT} from "./global-layout-model.js";
 import {legacyComparisonTimeFromValues} from "./comparison-time-model.js";
 const f=(key,label,kind,value,extra={})=>({key,label,kind,value,...extra});
 const check=(key,label,value=false)=>f(key,label,"check",value);
@@ -53,7 +53,7 @@ export function titleComponent(view,c){
 export function titleHeight(c,layout,view){
  const {first,second,icon}=titleComponent(view,c),size=titleFont(c,layout).size;
  const lines=(first?1:0)+(second?1:0);
- return Math.max(28,Math.ceil(Math.max(lines*size*1.2+(lines>1?2:0),size,icon?36:0)+10));
+ return Math.max(28,Math.ceil(Math.max(lines*size*LAYOUT_TEXT_LINE_HEIGHT+(lines>1?2:0),size,icon?36:0)+10));
 }
 export function legacyTitleFromValues(values){
  const base=legacyComparisonTimeFromValues(values),out={};

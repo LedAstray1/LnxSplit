@@ -1,5 +1,5 @@
 // The comparison name is text, not a time; both fields inherit Layout's Text font.
-import {layoutFont,GLOBAL_DEFAULTS} from "./global-layout-model.js";
+import {layoutFont,GLOBAL_DEFAULTS,layoutMetricHeight} from "./global-layout-model.js";
 import {backgroundRow} from "./timer-model.js";
 const f=(key,label,kind,value,extra={})=>({key,label,kind,value,...extra});
 const check=(key,label)=>f(key,label,"check",false);
@@ -28,7 +28,7 @@ export function currentComparisonSettings(raw={},layout={}){
 }
 export function currentComparisonHeight(c,layout=GLOBAL_DEFAULTS){
  const size=layoutFont(layout,"text").size;
- return c.twoRows?Math.max(48,Math.ceil(2*size*1.1+8)):Math.max(28,Math.ceil(size*1.1+8));
+ return layoutMetricHeight(c.twoRows,size,size);
 }
 export function currentComparison(view){
  return {label:"Comparing Against",text:typeof view?.comparison==="string"&&view.comparison.length?view.comparison:"—"};

@@ -11,7 +11,7 @@ export function sumOfBestSchema(layout={}){
 export function sumOfBestSettings(raw={},layout={}){
  return withoutComparison(comparisonTimeSettings(raw,layout));
 }
-export const sumOfBestHeight=(c,layout)=>comparisonTimeHeight(c,layout,1.25);
+export const sumOfBestHeight=comparisonTimeHeight;
 export function sumOfBest(view,c){
  const method=view.method==="GameTime"?"gameTime":"realTime",rows=view.rows??[];
  const bests=rows.map(row=>row.times?row.times[method]?.best:row.best);

@@ -31,10 +31,10 @@ test("background controls and independent color overrides respect their dependen
 });
 test("both labels use the Layout text font and two rows update window height",()=>{
  const layout=normalizeLayout({useSystemFonts:true,textSystemSize:24,timesSystemSize:30});
- assert.equal(currentComparisonHeight(currentComparisonSettings({}),layout),44);
- assert.equal(currentComparisonHeight(currentComparisonSettings({twoRows:true}),layout),79);
- assert.equal(currentComparisonHeight(currentComparisonSettings({}),normalizeLayout({useSystemFonts:true,textSystemSize:24,timesSystemSize:10})),44);
- assert.equal(runLayoutHeight([{kind:"timer",height:72},{kind:"currentComparison",height:79}]),151);
+ assert.equal(currentComparisonHeight(currentComparisonSettings({}),layout),48);
+ assert.equal(currentComparisonHeight(currentComparisonSettings({twoRows:true}),layout),88);
+ assert.equal(currentComparisonHeight(currentComparisonSettings({}),normalizeLayout({useSystemFonts:true,textSystemSize:24,timesSystemSize:10})),48);
+ assert.equal(runLayoutHeight([{kind:"timer",height:72},{kind:"currentComparison",height:88}]),160);
 });
 test("component is optional, repeatable, independently configurable and transactional",()=>{
  assert.equal(normalizeLayout().components.some(c=>c.kind==="currentComparison"),false);

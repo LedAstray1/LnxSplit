@@ -1,5 +1,5 @@
 import {backgroundRow} from "./timer-model.js";
-import {fontProperties,layoutFont,GLOBAL_DEFAULTS} from "./global-layout-model.js";
+import {fontProperties,layoutFont,GLOBAL_DEFAULTS,layoutMetricHeight} from "./global-layout-model.js";
 import {legacyComparisonTimeFromValues} from "./comparison-time-model.js";
 
 const f=(key,label,kind,value,extra={})=>({key,label,kind,value,...extra});
@@ -42,7 +42,7 @@ export function textFont(c,side,layout={},systemFamily="system-ui"){
 }
 export function textHeight(c,layout={}){
  const left=textFont(c,"left",layout).size,right=textFont(c,"right",layout).size;
- return c.twoRows?Math.max(48,Math.ceil((left+right)*1.1+8)):Math.max(28,Math.ceil(Math.max(left,right)*1.1+8));
+ return layoutMetricHeight(c.twoRows,left,right);
 }
 export function textComponent(view,c){
  const left=c.leftText,rightKey=c.variableName;
