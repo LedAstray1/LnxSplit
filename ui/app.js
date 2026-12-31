@@ -338,6 +338,11 @@ function fitSplitColumns(m,c){
    const sample=(isDelta?"+0":"0:00")+(digits?"."+"0".repeat(digits):"");
    widths[j]=Math.max(widths[j],sampleWidth(sample));
  }
+ // The section total can have more precision than regular split times.
+ for(const total of el.querySelectorAll(".section-grid>.section-total:not([hidden])")){
+   const last=widths.length-1;
+   widths[last]=Math.max(widths[last],measure(total,"section-total"));
+ }
  const grid=splitGrid(widths);if(m.columnGrid===grid)return;m.columnGrid=grid;el.style.setProperty("--split-grid",grid);
 }
 function createSplitRow(r,i,v,c,entry=null){
@@ -389,18 +394,39 @@ function createSectionHeader(entry,v,c){
  const name=document.createElement("span");name.className="section-heading";if(c.sectionTextOverride)name.style.color=c.sectionNameColor;
  if(c.icons&&c.sectionIcon&&v.rows[entry.i]?.iconId!=null){const img=document.createElement("img");img.className="split-icon";img.alt="";img.hidden=true;img.style.width=img.style.height=px(Math.floor(c.height*c.iconSize/100));if(c.iconShadows)img.classList.add("shadow");name.append(img);fetchRowIcon(img,entry.i,v.rows[entry.i].iconId);}
  const label=document.createElement("span");label.textContent=c.sectionName?entry.name:"";name.append(label);
- const times=document.createElement("span");times.className="section-values";
+ const lead=document.createElement("span");lead.className="section-lead";lead.append(name);
  const target=document.createElement("span");target.className="section-total";if(c.sectionTextOverride)target.style.color=c.sectionTimeColor;
- const timer=document.createElement("span");timer.className="section-timer";timer.style.color=c.sectionTimerColor;timer.classList.toggle("section-gradient",c.sectionGradient);times.append(timer,target);
- row.append(name,times);row.dataset.sectionStart=entry.group.start;row.dataset.sectionEnd=entry.group.end;
+ const timer=document.createElement("span");timer.className="section-timer";timer.style.color=c.sectionTimerColor;timer.classList.toggle("section-gradient",c.sectionGradient);
+ const deltaColumn=c.columns.findIndex(({type})=>["delta","segmentDelta","deltaOrSplit","segmentDeltaOrTime"].includes(type));
+ if(deltaColumn>=0&&deltaColumn<c.columns.length-1){
+  const edge=deltaColumn+3;
+  row.classList.add("section-grid");
+  lead.style.gridColumn=`1 / ${edge}`;
+  target.style.gridColumn=`${edge} / -1`;
+  lead.append(timer);
+  row.append(lead,target);
+ }else if(deltaColumn>=0){
+  // The last column's right edge belongs to the timer when both values are visible.
+  lead.append(target,timer);
+  row.append(lead);
+ }else{
+  lead.append(timer);
+  row.append(lead,target);
+ }
+ row.dataset.sectionStart=entry.group.start;row.dataset.sectionEnd=entry.group.end;
  updateSectionHeader(row,entry.group,v,c);return row;
 }
 function updateSectionHeader(row,group,v,c){
  const t=sectionTimes(v,group,c),target=row.querySelector(".section-total"),timer=row.querySelector(".section-timer");
+ const total=t.overrun!=null?"+"+timerParts(t.overrun,"compact",c.sectionAccuracy).join(""):t.total==null?"—":timerParts(t.total,"minutes",c.sectionAccuracy).join("");
+ const totalSizeChanged=target.textContent.replace(/\d/g,"0")!==total.replace(/\d/g,"0");
  target.hidden=!c.sectionTotal;
- target.textContent=t.overrun!=null?"+"+timerParts(t.overrun,"compact",c.sectionAccuracy).join(""):t.total==null?"—":timerParts(t.total,"minutes",c.sectionAccuracy).join("");
+ if(target.textContent!==total)target.textContent=total;
  target.style.color=t.overrun!=null?"var(--behind)":c.sectionTextOverride?c.sectionTimeColor:"";
- timer.hidden=!c.sectionTimer||!t.active||t.live==null;timer.textContent=t.live==null?"":timerParts(t.live,"compact",c.sectionTimerAccuracy).join("");
+ timer.hidden=!c.sectionTimer||!t.active||t.live==null;
+ const elapsed=t.live==null?"":timerParts(t.live,"minutes",c.sectionTimerAccuracy).join("");
+ if(timer.textContent!==elapsed)timer.textContent=elapsed;
+ return c.sectionTotal&&totalSizeChanged&&row.classList.contains("section-grid");
 }
 function splitScrollContent(entries,makeRow){
  const content=document.createDocumentFragment();
@@ -519,8 +545,12 @@ function renderSplits(m,v,rowKey,browseStep=0){
   m.scrollEntries=plan.rows;
   fitSplitColumns(m,c);observeRowIcons(m);
  }else if(v.index!=null&&v.phase!=="Ended"){
-  const row=el.querySelector(sub?`[data-active-index="${v.index}"]`:`[data-index="${v.index}"]`);if(row&&updateSplitValues(row,+row.dataset.index,v,c,"Current"))fitSplitColumns(m,c);
-  if(sub)for(const row of el.querySelectorAll(".split-section-header"))updateSectionHeader(row,{start:+row.dataset.sectionStart,end:+row.dataset.sectionEnd},v,c);
+  const row=el.querySelector(sub?`[data-active-index="${v.index}"]`:`[data-index="${v.index}"]`);
+  let refit=row&&updateSplitValues(row,+row.dataset.index,v,c,"Current");
+  if(sub)for(const row of el.querySelectorAll(".split-section-header")){
+   if(updateSectionHeader(row,{start:+row.dataset.sectionStart,end:+row.dataset.sectionEnd},v,c))refit=true;
+  }
+  if(refit)fitSplitColumns(m,c);
  }
 }
 function fontStyle(el,font){

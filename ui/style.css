@@ -84,14 +84,15 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .split.two-rows{grid-template-rows:1fr 1fr;gap:0 calc(9 * var(--layout-px,1px))}.split.two-rows .split-name{grid-column:1/-1;grid-row:1}.split.two-rows .split-column{grid-row:2}
 .split-section-header{height:var(--split-height,var(--row-size));position:relative;box-sizing:border-box;display:flex;align-items:center;gap:calc(8 * var(--layout-px,1px));padding:0 calc(11 * var(--layout-px,1px));white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;font-weight:600}
 .section-heading{display:flex;align-items:center;gap:calc(5 * var(--layout-px,1px));min-width:0;flex:1}.section-heading>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.section-values{display:flex;gap:calc(8 * var(--layout-px,1px));align-items:baseline;flex-shrink:0}.section-total{font-size:calc(14 * var(--layout-px,1px))}.section-timer{font-size:calc(15 * var(--layout-px,1px))}
+.section-lead{display:flex;gap:calc(7 * var(--layout-px,1px));align-items:center;flex:1;min-width:0}.section-total,.section-timer{flex:none;font-size:var(--times-font-size,calc(14 * var(--layout-px,1px)))}
 .section-gradient{background:linear-gradient(to bottom,#fff6,transparent 45%,#0003),linear-gradient(currentColor,currentColor);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent}
 .split-icon.empty-icon{visibility:hidden}
 /* Shared intrinsic column widths, leaving the remaining space to split names. */
-.split,.lc-split-header{grid-template-columns:var(--split-grid,minmax(0,1fr));column-gap:calc(7 * var(--layout-px,1px));padding-left:calc(9 * var(--layout-px,1px));padding-right:calc(9 * var(--layout-px,1px))}
+.split,.lc-split-header,.split-section-header.section-grid{grid-template-columns:var(--split-grid,minmax(0,1fr));column-gap:calc(7 * var(--layout-px,1px));padding-left:calc(9 * var(--layout-px,1px));padding-right:calc(9 * var(--layout-px,1px))}
 .split-column,.split-column.split-time,.lc-split-header span{min-width:0}
 .split-name-text{flex:1 1 auto}
 .split-section-header{padding-left:calc(9 * var(--layout-px,1px));padding-right:calc(9 * var(--layout-px,1px))}
+.split-section-header.section-grid{display:grid}.section-grid>.section-total{justify-self:end}
 .lc-browse-section-header{flex:none}
 .sticky-section-headers .split-section>.split-section-header{position:sticky;top:0;z-index:1}
 .lc-split-scroll{overflow-anchor:none;scroll-behavior:auto}
