@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libx11-dev libxcb1-dev patchelf rpm cpio
+            libx11-dev libxcb1-dev patchelf rpm rpm2cpio
       - name: Install stable Rust
         run: |
           rustup update stable
@@ -45,21 +45,36 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          mapfile -d '' files < <(find src-tauri/target/release/bundle/rpm -type f -name '*.rpm' -print0)
+          rpm_dir="$CARGO_TARGET_DIR/release/bundle/rpm"
+          shopt -s nullglob
+          files=("$rpm_dir"/*.rpm)
           if (( ${#files[@]} == 0 )); then
-            echo "Expected a .rpm package, but none was produced." >&2
+            echo "::error::No RPM package found in $rpm_dir after the build." >&2
             exit 1
           fi
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
-          for file in "${files[@]}"; do
-            package=$(realpath "$file")
-            (cd "$stage" && rpm2cpio "$package" | cpio --extract --make-directories --quiet)
-            host=$(find "$stage" -path '*/asl-host/AslHost' -type f -print -quit)
-            test -n "$host"
-            node scripts/build-asl-host.mjs --verify "$host"
-            rm -rf "$stage"
-            mkdir -p "$stage"
+          for package in "${files[@]}"; do
+            echo "Verifying RPM: $(basename "$package")"
+            unpacked=$(mktemp -d "$stage/package.XXXXXX")
+            if ! rpm2archive --nocompression - < "$package" > "$stage/payload.tar"; then
+              echo "::error::Could not convert the RPM payload to a tar archive: $package" >&2
+              exit 1
+            fi
+            if ! tar --extract --no-same-owner --file "$stage/payload.tar" --directory "$unpacked"; then
+              echo "::error::Could not extract the RPM payload: $package" >&2
+              exit 1
+            fi
+            host=$(find "$unpacked" -path '*/asl-host/AslHost' -type f -print -quit)
+            if [[ -z "$host" || ! -x "$host" ]]; then
+              echo "::error::RPM payload does not contain an executable asl-host/AslHost: $package" >&2
+              exit 1
+            fi
+            if ! node scripts/build-asl-host.mjs --verify "$host"; then
+              echo "::error::The ASL host smoke test failed for $package" >&2
+              exit 1
+            fi
+            rm -rf "$unpacked"
           done
           cp "${files[@]}" release/
           cp LICENSE release/
