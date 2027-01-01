@@ -7,6 +7,8 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 use tauri::{AppHandle, Manager, State};
 use futures_channel::oneshot;
 
+mod additional_info;
+
 #[derive(Clone)]
 enum Column { Icon, Name, Split, Segment, Best, Comparison(String) }
 
@@ -191,12 +193,11 @@ struct Ui {
     offset: gtk::Entry,
     attempts: gtk::Entry,
     icon: gtk::Image,
-    run_id: gtk::Entry,
     up: gtk::Button,
     down: gtk::Button,
     remove: gtk::Button,
     toolbar: gtk::Box,
-    _catalog: Rc<CatalogUi>,
+    catalog: Rc<CatalogUi>,
 }
 fn label(text: &str) -> gtk::Label {
     let l=gtk::Label::new(Some(text)); l.set_xalign(0.0); l
@@ -555,8 +556,6 @@ impl Ui {
         t.queue_draw();
         if let Some(p)=game_icon{self.icon.set_from_pixbuf(Some(&p));}else{self.icon.set_from_icon_name(Some("image-x-generic"),gtk::IconSize::Dialog);}
 
-        let meta=serde_json::to_value(&state.metadata).unwrap_or_default();
-        self.run_id.set_text(meta.get("run_id").and_then(|x|x.as_str()).unwrap_or(""));
         self.updating.set(false);self.sync_buttons();
     }
     fn mutate<F:FnOnce(&mut Editor)>(self:&Rc<Self>,f:F){
@@ -734,14 +733,8 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     let real=tree();let game=tree();
     notebook.append_page(&scrolled(&real),Some(&label("Real Time")));
     notebook.append_page(&scrolled(&game),Some(&label("Game Time")));
-    let info=gtk::Grid::new();info.set_border_width(14);info.set_row_spacing(10);info.set_column_spacing(10);
-    let metadata=serde_json::to_value(&state.metadata).unwrap_or_default();
-    let string=|k:&str|metadata.get(k).and_then(|v|v.as_str()).unwrap_or("");
-    let platform=entry(string("platform_name"));let region=entry(string("region_name"));let run_id=entry(string("run_id"));
-    let emulator=gtk::CheckButton::with_label("Emulator");emulator.set_active(metadata.get("uses_emulator").and_then(|v|v.as_bool()).unwrap_or(false));
-    add_field(&info,"Platform",&platform,0,0);add_field(&info,"Region",&region,1,0);add_field(&info,"Speedrun.com Run ID",&run_id,2,0);info.attach(&emulator,1,3,1,1);
-    notebook.append_page(&info,Some(&label("Additional Info")));
-    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),edit_at_end:Cell::new(false),tab_after_edit:Cell::new(None),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,run_id,up,down,remove,toolbar,_catalog:catalog.clone()});
+    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),edit_at_end:Cell::new(false),tab_after_edit:Cell::new(None),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,up,down,remove,toolbar,catalog:catalog.clone()});
+    additional_info::add_page(&notebook,&ui);
     // Set up every binding with weak UI references. The response handler
     // retains the editor until the window has been closed or cancelled.
     for (tree,method) in [(&ui.real,TimingMethod::RealTime),(&ui.game,TimingMethod::GameTime)]{
@@ -836,14 +829,13 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
             if timings{{let mut slot=ui.editor.borrow_mut();if let Some(e)=slot.as_mut(){e.select_timing_method(if page==0{TimingMethod::RealTime}else{TimingMethod::GameTime});}}ui.refresh(false);}
         }
     });
-    for (widget,kind) in [(&ui.game_name,0),(&ui.category,1),(&ui.offset,2),(&ui.attempts,3),(&platform,4),(&region,5),(&ui.run_id,6)]{
+    for (widget,kind) in [(&ui.game_name,0),(&ui.category,1),(&ui.offset,2),(&ui.attempts,3)]{
         let weak=Rc::downgrade(&ui);widget.connect_changed(move|entry|{
             let Some(ui)=weak.upgrade()else{return;};if ui.updating.get(){return;}
             let mut slot=ui.editor.borrow_mut();let Some(e)=slot.as_mut()else{return;};let s=entry.text();
-            match kind{0=>e.set_game_name(s.as_str()),1=>e.set_category_name(s.as_str()),2=>{let _=e.parse_and_set_offset(s.trim());},3=>{let _=e.parse_and_set_attempt_count(s.trim());},4=>e.set_platform_name(s.as_str()),5=>e.set_region_name(s.as_str()),_=>e.set_run_id(s.as_str())}
+            match kind{0=>e.set_game_name(s.as_str()),1=>e.set_category_name(s.as_str()),2=>{let _=e.parse_and_set_offset(s.trim());},_=>{let _=e.parse_and_set_attempt_count(s.trim());}}
         });
     }
-    let weak=Rc::downgrade(&ui);emulator.connect_toggled(move|b|{if let Some(ui)=weak.upgrade(){if let Some(e)=ui.editor.borrow_mut().as_mut(){e.set_emulator_usage(b.is_active());}}});
     connect_button(&above,&ui,|ui|ui.mutate(|e|{e.insert_segment_above();e.active_segment().set_name("New Segment");}));
     connect_button(&below,&ui,|ui|ui.mutate(|e|{e.insert_segment_below();e.active_segment().set_name("New Segment");}));
     connect_button(&ui.remove,&ui,|ui|ui.mutate(|e|e.remove_segments()));
@@ -895,7 +887,7 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
         let Some(response_ui)=response_ui.upgrade()else{return;};
         let result=if response==gtk::ResponseType::Ok {
             if let Err(msg)=response_ui.commit_fields(){error(&response_ui,&msg);return;}
-            if let Err(msg)=response_ui._catalog.auto_panel.commit(){error(&response_ui,&msg);return;}
+            if let Err(msg)=response_ui.catalog.auto_panel.commit(){error(&response_ui,&msg);return;}
             response_ui.editor.borrow_mut().take().map(Editor::close)
         }else{response_ui.editor.borrow_mut().take();None};
         if let Some(send)=response_sender.borrow_mut().take(){let _=send.send(result);}

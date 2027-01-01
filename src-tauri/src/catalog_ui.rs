@@ -1,5 +1,5 @@
 // Editable native selectors. Requests run off-thread, and stale results are ignored.
-use crate::catalog::{self,Game,AutoSplitter};
+use crate::catalog::{self,AutoSplitter,Category,Game};
 use gtk::{gdk,glib,prelude::*};
 use std::{cell::{Cell,RefCell},rc::Rc,sync::{Arc,mpsc},time::Duration,collections::HashMap};
 
@@ -78,16 +78,89 @@ impl Picker{
     }
 }
 
+pub(crate) struct ChoicePicker {
+    widget: gtk::Box,
+    entry: gtk::Entry,
+    menu: gtk::Menu,
+}
+
+impl ChoicePicker {
+    pub(crate) fn new(editable: bool) -> Rc<Self> {
+        let entry = gtk::Entry::new();
+        entry.set_editable(editable);
+        entry.set_hexpand(true);
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        widget.style_context().add_class("linked");
+        widget.set_hexpand(true);
+        let arrow = gtk::Button::from_icon_name(Some("pan-down-symbolic"), gtk::IconSize::Button);
+        arrow.set_tooltip_text(Some("Show choices"));
+        widget.pack_start(&entry, true, true, 0);
+        widget.pack_start(&arrow, false, false, 0);
+        let choices = Rc::new(Self { widget, entry, menu: gtk::Menu::new() });
+        choices.menu.set_attach_widget(Some(&choices.widget));
+        let weak = Rc::downgrade(&choices);
+        arrow.connect_button_press_event(move |_, event| {
+            if event.button() == 1 {
+                if let Some(choices) = weak.upgrade() {
+                    choices.show(Some(event));
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&choices);
+        arrow.connect_clicked(move |_| {
+            if let Some(choices) = weak.upgrade() { choices.show(None); }
+        });
+        let weak = Rc::downgrade(&choices);
+        choices.entry.connect_key_press_event(move |_, event| {
+            if event.keyval() == gdk::keys::constants::Down {
+                if let Some(choices) = weak.upgrade() {
+                    choices.show(Some(event));
+                    choices.menu.select_first(true);
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        choices
+    }
+
+    fn show(&self, event: Option<&gdk::Event>) {
+        self.menu.set_size_request(self.widget.allocated_width(), -1);
+        self.menu.popup_at_widget(&self.widget, gdk::Gravity::SouthWest, gdk::Gravity::NorthWest, event);
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::Box { &self.widget }
+    pub(crate) fn entry(&self) -> &gtk::Entry { &self.entry }
+
+    pub(crate) fn set_choices(&self, values: impl IntoIterator<Item = String>, selected: &str) {
+        self.menu.popdown();
+        for item in self.menu.children() { self.menu.remove(&item); }
+        for value in std::iter::once(String::new()).chain(values) {
+            let item = gtk::MenuItem::with_label(if value.is_empty() { "None" } else { &value });
+            let entry = self.entry.downgrade();
+            item.connect_activate(move |_| {
+                if let Some(entry) = entry.upgrade() { entry.set_text(&value); }
+            });
+            self.menu.append(&item);
+        }
+        self.menu.show_all();
+        if self.entry().text().as_str() != selected { self.entry().set_text(selected); }
+    }
+}
+
 pub struct CatalogUi{
     game:Picker, category:Picker, pub auto_panel:Rc<crate::autosplitter_ui::Panel>,
     game_seq:Cell<u64>, category_seq:Cell<u64>,
-    games:RefCell<Vec<Game>>, categories:RefCell<Vec<String>>, shown_categories:RefCell<Vec<String>>,
+    games:RefCell<Vec<Game>>, categories:RefCell<Vec<Category>>, shown_categories:RefCell<Vec<String>>,
     selected:RefCell<Option<Game>>,
     applying_game:Cell<bool>, applying_category:Cell<bool>,
     categories_pending:Cell<bool>, categories_failed:Cell<bool>,
     game_cache:RefCell<HashMap<String,Vec<Game>>>,
-    cat_cache:RefCell<HashMap<String,Vec<String>>>,
+    cat_cache:RefCell<HashMap<String,Vec<Category>>>,
     registry:RefCell<Option<Result<Arc<Vec<AutoSplitter>>,String>>>,
+    context_changed:RefCell<Option<Box<dyn Fn()>>>,
 }
 impl CatalogUi{
     pub fn connect(dialog:&gtk::Dialog,game:Picker,category:Picker,auto_panel:Rc<crate::autosplitter_ui::Panel>)->Rc<Self>{
@@ -95,7 +168,8 @@ impl CatalogUi{
             games:RefCell::new(Vec::new()),categories:RefCell::new(Vec::new()),shown_categories:RefCell::new(Vec::new()),
             selected:RefCell::new(None),applying_game:Cell::new(false),applying_category:Cell::new(false),
             categories_pending:Cell::new(false),categories_failed:Cell::new(false),
-            game_cache:RefCell::new(HashMap::new()),cat_cache:RefCell::new(HashMap::new()),registry:RefCell::new(None)});
+            game_cache:RefCell::new(HashMap::new()),cat_cache:RefCell::new(HashMap::new()),registry:RefCell::new(None),
+            context_changed:RefCell::new(None)});
         let weak=Rc::downgrade(&ui);
         ui.game.entry.connect_changed(move|_|{if let Some(ui)=weak.upgrade(){
             if ui.applying_game.get(){return;}
@@ -120,6 +194,7 @@ impl CatalogUi{
                 ui.show_categories(false);
                 if ui.category.entry.has_focus(){ui.game.hide();ui.category.show();}
             }
+            ui.notify_context();
         }});
         let weak=Rc::downgrade(&ui);
         ui.category.arrow.connect_clicked(move|_|{if let Some(ui)=weak.upgrade(){
@@ -164,11 +239,23 @@ impl CatalogUi{
         background(catalog::registry,move|result|{if let Some(ui)=weak.upgrade(){*ui.registry.borrow_mut()=Some(result);ui.update_auto();}});
         if !self.game.entry.text().trim().is_empty(){self.queue_games(false,false);}
     }
+    pub fn connect_context_changed(&self,handler:impl Fn()+'static){
+        *self.context_changed.borrow_mut()=Some(Box::new(handler));
+    }
+    pub fn selected_game(&self)->Option<Game>{self.selected.borrow().clone()}
+    pub fn selected_category(&self)->Option<Category>{
+        let name=self.category.entry.text();
+        self.categories.borrow().iter().find(|category|catalog::same_name(&category.name,name.as_str())).cloned()
+    }
+    fn notify_context(&self){
+        if let Some(handler)=self.context_changed.borrow().as_ref(){handler();}
+    }
     fn invalidate_game(&self){
         self.selected.borrow_mut().take();self.category_seq.set(self.category_seq.get()+1);
         self.categories.borrow_mut().clear();self.shown_categories.borrow_mut().clear();
         self.categories_pending.set(false);self.categories_failed.set(false);
         self.category.message("Choose a game first.");self.category.hide();
+        self.notify_context();
     }
     fn queue_games(self:&Rc<Self>,show:bool,debounce:bool){
         let seq=self.game_seq.get()+1;self.game_seq.set(seq);
@@ -215,6 +302,7 @@ impl CatalogUi{
         let seq=self.category_seq.get()+1;self.category_seq.set(seq);
         self.categories_pending.set(true);self.categories_failed.set(false);
         self.category.message("Loading categories…");
+        self.notify_context();
         let cached=self.cat_cache.borrow().get(&game.id).cloned();
         if let Some(categories)=cached{self.apply_categories(seq,Ok(categories));return;}
         let weak=Rc::downgrade(self);let id=game.id;let key=id.clone();
@@ -223,20 +311,23 @@ impl CatalogUi{
             ui.apply_categories(seq,result);
         }});
     }
-    fn apply_categories(&self,seq:u64,result:Result<Vec<String>,String>){
+    fn apply_categories(&self,seq:u64,result:Result<Vec<Category>,String>){
         if self.category_seq.get()!=seq{return;}
         self.categories_pending.set(false);
         match result{
             Ok(categories)=>{*self.categories.borrow_mut()=categories;self.categories_failed.set(false);self.show_categories(true);},
             Err(_)=>{self.categories_failed.set(true);self.category.message("Could not load categories. Click the arrow to retry.");}
         }
+        self.notify_context();
     }
     fn show_categories(&self,all:bool){
         if self.selected.borrow().is_none(){self.category.message("Choose a game first.");return;}
         if self.categories_pending.get(){self.category.message("Loading categories…");return;}
         if self.categories_failed.get(){self.category.message("Could not load categories. Click the arrow to retry.");return;}
         let query=self.category.entry.text().to_lowercase();
-        let shown:Vec<String>=self.categories.borrow().iter().filter(|n|all||n.to_lowercase().contains(&query)).cloned().collect();
+        let shown:Vec<String>=self.categories.borrow().iter()
+            .filter(|category|all||category.name.to_lowercase().contains(&query))
+            .map(|category|category.name.clone()).collect();
         self.category.rows(shown.iter().cloned(),"No matching categories.");
         *self.shown_categories.borrow_mut()=shown;
     }

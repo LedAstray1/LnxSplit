@@ -7,6 +7,22 @@ const AUTOSPLITTER_XML:&str="https://raw.githubusercontent.com/LiveSplit/LiveSpl
 const LIMIT:usize=8*1024*1024;
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Game { pub id:String,pub name:String }
+#[derive(Clone)]
+pub struct Category { pub id:String,pub name:String,pub rules:String }
+
+pub struct GameDetails {
+    pub regions:Vec<String>,
+    pub platforms:Vec<String>,
+    pub variables:Vec<RunVariable>,
+}
+
+pub struct RunVariable {
+    pub name:String,
+    pub category:Option<String>,
+    pub values:Vec<VariableValue>,
+}
+
+pub struct VariableValue { pub label:String,pub rules:String }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct AutoSplitter { pub names:Vec<String>,pub description:String,pub kind:String,pub script_type:String,pub urls:Vec<String>,pub website:Option<String> }
 
@@ -74,19 +90,48 @@ pub fn games(query:&str)->Result<Vec<Game>,String>{
     games.sort_by_key(|g|!same_name(&g.name,query));
     Ok(games)
 }
-pub fn categories(game_id:&str)->Result<Vec<String>,String>{
-    if game_id.is_empty()||!game_id.bytes().all(|b|b.is_ascii_alphanumeric()){
+fn game_url(game_id:&str)->Result<String,String>{
+    if game_id.is_empty()||game_id.len()>32||!game_id.bytes().all(|b|b.is_ascii_alphanumeric()){
         return Err("Invalid game ID.".into());
     }
-    let url=format!("{GAMES_API}/{game_id}/categories");
+    Ok(format!("{GAMES_API}/{game_id}"))
+}
+
+pub fn categories(game_id:&str)->Result<Vec<Category>,String>{
+    let url=format!("{}/categories",game_url(game_id)?);
     let mut result=Vec::new();
     for row in data(&body(agent().get(&url))?)?{
         if row.get("type").and_then(Value::as_str)!=Some("per-game"){continue;}
-        if let Some(name)=row.get("name").and_then(Value::as_str){
-            if !name.is_empty()&&!result.iter().any(|n|n==name){result.push(name.to_owned());}
+        if let (Some(id),Some(name))=(row["id"].as_str(),row["name"].as_str()){
+            if !name.is_empty()&&!result.iter().any(|c:&Category|c.name==name){
+                result.push(Category{id:id.into(),name:name.into(),rules:row["rules"].as_str().unwrap_or_default().into()});
+            }
         }
     }
     Ok(result)
+}
+
+fn embedded<'a>(game:&'a Value,key:&str)->impl Iterator<Item=&'a Value>{
+    game[key]["data"].as_array().into_iter().flatten()
+}
+
+pub fn game_details(game_id:&str)->Result<GameDetails,String>{
+    let response=body(agent().get(&game_url(game_id)?).query("embed","regions,platforms,variables"))?;
+    let value:Value=serde_json::from_str(&response).map_err(|e|e.to_string())?;
+    let game=value.get("data").filter(|game|game.is_object()).ok_or("Unexpected game details.")?;
+    let names=|key:&str|embedded(game,key).filter_map(|item|item["name"].as_str().map(str::to_owned)).collect();
+    let variables=embedded(game,"variables").filter_map(|item|{
+        if matches!(item["scope"]["type"].as_str(),Some("single-level"|"all-levels")){return None;}
+        let name=item["name"].as_str()?.to_owned();
+        let mut values:Vec<_>=item["values"]["values"].as_object()?.values().filter_map(|value|{
+            Some(VariableValue{label:value["label"].as_str()?.into(),rules:value["rules"].as_str().unwrap_or_default().into()})
+        }).collect();
+        values.sort_by(|a,b|a.label.cmp(&b.label));
+        (!name.is_empty()&&!values.is_empty()).then(||RunVariable{
+            name,category:item["category"].as_str().map(str::to_owned),values,
+        })
+    }).collect();
+    Ok(GameDetails{regions:names("regions"),platforms:names("platforms"),variables})
 }
 // Restricted read-only requests for the World Record resolver, never an
 // arbitrary URL proxy. All actual network IO runs off the GTK/timer thread.

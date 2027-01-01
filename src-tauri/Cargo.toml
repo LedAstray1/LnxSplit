@@ -1,6 +1,6 @@
 [package]
 name = "lnxsplit"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Linux speedrun timer aiming to bring LiveSplit functionality to Linux"
 license = "MIT"
@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 rfd = "0.15"
 tauri-plugin-global-shortcut = "2"
 gtk = { version = "0.18", features = ["v3_24"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 serde_json = "1"
 futures-channel = "0.3"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
