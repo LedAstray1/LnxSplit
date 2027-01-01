@@ -1,4 +1,6 @@
 src-tauri/target/
+src-tauri/asl-host/bin/
+src-tauri/asl-host/obj/
 node_modules/
 *.log
 .DS_Store

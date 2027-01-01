@@ -1,17 +1,25 @@
-// Local installation and WASM runtime for the same livesplit-core Timer
+// Local installation and auto splitter runtimes for the same livesplit-core Timer
 // managed by the application. Network and WASM compilation stay off GTK.
+mod asl;
+
 use crate::{catalog::{self,AutoSplitter},Shared};
 use livesplit_auto_splitting::{Runtime,Config as RuntimeConfig,Timer as AsrTimer,TimerState,LogLevel,InterruptHandle,settings::{Map as SettingsMap,Value as SettingValue,WidgetKind}};
 use livesplit_core::{Timer,TimerPhase,TimeSpan};
 use serde::{Serialize,Deserialize};
 use std::{collections::BTreeMap,fs,io::Read,path::{Path,PathBuf},sync::{Arc,Mutex,OnceLock,mpsc,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
+static ASL_RESOURCE_DIR:OnceLock<PathBuf>=OnceLock::new();
+
+pub fn set_resource_dir(path:PathBuf){
+    let _=ASL_RESOURCE_DIR.set(path);
+}
+
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Config{
     pub game:String,pub source:String,pub filename:String,
     pub enabled:bool,pub values:BTreeMap<String,bool>,
 }
-#[derive(Clone,Debug,PartialEq,Eq)]
+#[derive(Clone,Debug,Deserialize,PartialEq,Eq)]
 pub struct Setting{pub key:String,pub description:String,pub value:bool}
 #[derive(Clone,Default)]
 pub struct Status{pub ready:bool,pub error:Option<String>,pub settings:Vec<Setting>}
@@ -48,11 +56,6 @@ pub fn save(config:&Config)->Result<(),String>{
     let bytes=serde_json::to_vec_pretty(config).map_err(|e|e.to_string())?;
     write_atomic(&game_dir(&config.game).join("settings.json"),&bytes)
 }
-fn extension(url:&str)->String{
-    let clean=url.split(['?','#']).next().unwrap_or("");
-    clean.rsplit('/').next().and_then(|s|s.rsplit_once('.')).map(|(_,ext)|ext.to_ascii_lowercase())
-        .filter(|e|!e.is_empty()&&e.len()<=12&&e.bytes().all(|b|b.is_ascii_alphanumeric())).unwrap_or_else(||"bin".into())
-}
 fn https(url:&str)->bool{url.starts_with("https://")&&!url.chars().any(char::is_whitespace)}
 pub fn website(entry:&AutoSplitter)->Option<String>{
     if let Some(url)=entry.website.as_ref().filter(|u|https(u)){return Some(url.clone());}
@@ -71,30 +74,32 @@ pub fn website(entry:&AutoSplitter)->Option<String>{
     None
 }
 pub fn install(game:&str,entry:&AutoSplitter)->Result<Config,String>{
-    let source=entry.urls.iter().find(|u|https(u)&&extension(u)=="wasm")
-        .or_else(||entry.urls.iter().find(|u|https(u))).ok_or("No HTTPS download is available for this auto splitter.")?.clone();
-    let ext=if entry.script_type.eq_ignore_ascii_case("AutoSplittingRuntime"){"wasm".into()}else{extension(&source)};
+    let (source,format)=entry.download().ok_or("No supported HTTPS auto splitter is available for this game. LnxSplit supports WASM and compatible ASL scripts.")?;
     let agent=ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(30))
         .timeout(Duration::from_secs(90)).user_agent("LnxSplit/0.1.0").build();
-    let response=agent.get(&source).call().map_err(|e|format!("Download failed: {e}"))?;
-    // Refuse non-HTTPS redirects too.
+    let response=agent.get(source).call().map_err(|e|format!("Download failed: {e}"))?;
     if !https(response.get_url()){return Err("The download redirected to an insecure URL.".into());}
-    const MAX:u64=64*1024*1024;
-    let mut bytes=Vec::new();response.into_reader().take(MAX+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.is_empty()||bytes.len() as u64>MAX{return Err("The auto splitter file is empty or exceeds 64 MiB.".into());}
-    if ext=="wasm"&&!bytes.starts_with(b"\0asm\x01\0\0\0"){return Err("The download is not a WebAssembly module.".into());}
-    // Content-specific name keeps the previous activated module intact if
-    // the editor is cancelled after downloading a different release.
+    install_bytes(game,source.to_owned(),format.extension(),response.into_reader())
+}
+
+fn script_hash(bytes:&[u8])->u64{
     let mut hash=0xcbf29ce484222325u64;
-    for &byte in &bytes{hash^=u64::from(byte);hash=hash.wrapping_mul(0x100000001b3);}
+    for &byte in bytes{hash^=u64::from(byte);hash=hash.wrapping_mul(0x100000001b3);}
+    hash
+}
+
+fn install_bytes(game:&str,source:String,ext:&str,reader:impl Read)->Result<Config,String>{
+    let limit=if ext=="asl"{asl::MAX_BYTES}else{64*1024*1024};
+    let mut bytes=Vec::new();
+    reader.take(limit as u64+1).read_to_end(&mut bytes).map_err(|err|err.to_string())?;
+    if bytes.is_empty()||bytes.len()>limit{return Err("The auto splitter file is empty or exceeds its size limit.".into());}
+    if ext=="wasm"&&!bytes.starts_with(b"\0asm\x01\0\0\0"){return Err("The download is not a WebAssembly module.".into());}
+    // Keep the previous activated script intact when replacing a draft.
+    let hash=script_hash(&bytes);
     let filename=format!("script-{hash:016x}.{ext}");
+    let values=saved(game).filter(|config|config.filename.ends_with(&format!(".{ext}"))).map(|c|c.values).unwrap_or_default();
     write_atomic(&game_dir(game).join(&filename),&bytes)?;
-    let values=saved(game).map(|c|c.values).unwrap_or_default();
-    let config=Config{game:game.to_owned(),source,filename,enabled:true,values};
-    if ext!="wasm"{
-        return Err(format!("Downloaded to {}. This format ({ext}) cannot run in the Linux WASM runtime.",game_dir(game).join(&config.filename).display()));
-    }
-    Ok(config)
+    Ok(Config{game:game.to_owned(),source,filename,enabled:true,values})
 }
 
 struct Adapter{engine:Shared,game:String,enabled:Arc<AtomicBool>,last_reset:Option<std::time::Instant>}
@@ -174,8 +179,15 @@ impl Drop for Worker{fn drop(&mut self){self.stop();}}
 fn set_error(status:&Mutex<Status>,error:String){if let Ok(mut s)=status.lock(){s.error=Some(error);s.ready=false;}}
 
 pub fn start(config:Config,engine:Shared)->Result<Arc<Worker>,String>{
-    if !safe_filename(&config.filename)||!config.filename.ends_with(".wasm"){return Err("Only WASM auto splitters can run here.".into());}
+    if !safe_filename(&config.filename){return Err("Invalid auto splitter filename.".into());}
     let path=game_dir(&config.game).join(&config.filename);
+    if config.filename.ends_with(".asl"){
+        let mut data=Vec::new();
+        fs::File::open(&path).map_err(|err|err.to_string())?
+            .take(asl::MAX_BYTES as u64+1).read_to_end(&mut data).map_err(|err|err.to_string())?;
+        return start_asl(config,engine,&data);
+    }
+    if !config.filename.ends_with(".wasm"){return Err("Unsupported auto splitter format.".into());}
     if fs::metadata(&path).map_err(|e|e.to_string())?.len()>64*1024*1024{return Err("The local module is too large.".into());}
     let data=fs::read(path).map_err(|e|e.to_string())?;
     if !data.starts_with(b"\0asm\x01\0\0\0"){return Err("Invalid WebAssembly module.".into());}
@@ -244,6 +256,51 @@ pub fn start(config:Config,engine:Shared)->Result<Arc<Worker>,String>{
         Ok(Ok(()))=>Ok(worker),Ok(Err(error))=>Err(error),
         Err(_)=>{worker.stop();Err("The auto splitter did not initialize in time.".into())}
     }
+}
+
+fn start_asl(config:Config,engine:Shared,data:&[u8])->Result<Arc<Worker>,String>{
+    let mut runtime=asl::Runtime::new(data,&config)
+        .map_err(|error|format!("Could not load ASL for {}.\n{}\n{error}",config.game,config.source))?;
+    let status=Arc::new(Mutex::new(Status{ready:true,error:None,settings:runtime.settings()}));
+    let enabled=Arc::new(AtomicBool::new(false));
+    let stop=Arc::new(AtomicBool::new(false));
+    let worker=Arc::new(Worker{
+        config:config.clone(),status:status.clone(),enabled:enabled.clone(),stop:stop.clone(),
+        interrupt:Arc::new(Mutex::new(None)),
+    });
+    thread::spawn(move||{
+        let mut adapter=Adapter{engine,game:config.game,enabled:enabled.clone(),last_reset:None};
+        while !stop.load(Ordering::Acquire){
+            // A draft is validated and exposes settings, but does not attach
+            // or control the timer before the editor commits it.
+            if !enabled.load(Ordering::Acquire){
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            let delay=match runtime.tick(&mut adapter){
+                Ok(asl::Tick::Idle)=>Duration::from_millis(100),
+                Ok(asl::Tick::Waiting(warning))=>{
+                    if let Ok(mut current)=status.lock(){current.error=Some(warning);}
+                    Duration::from_millis(100)
+                }
+                Ok(asl::Tick::Updated)=>{
+                    if let Ok(mut current)=status.lock(){current.error=runtime.notice().map(str::to_owned);}
+                    runtime.delay()
+                }
+                Err(error)=>{
+                    set_error(&status,error);
+                    break;
+                }
+            };
+            thread::sleep(delay);
+        }
+        if let Err(error)=runtime.shutdown(&mut adapter){
+            if let Ok(mut current)=status.lock(){current.error.get_or_insert(error);}
+        }
+        stop.store(true,Ordering::Release);
+        if let Ok(mut current)=status.lock(){current.ready=false;}
+    });
+    Ok(worker)
 }
 
 static CURRENT:OnceLock<Mutex<Option<Arc<Worker>>>>=OnceLock::new();
@@ -332,6 +389,52 @@ mod tests{
         assert_eq!(adapter.segment_splitted(1),Some(true));
         assert_eq!(adapter.segment_splitted(2),None);
     }
+    #[test]
+    #[ignore = "requires a published ASL host from npm run build:asl-host"]
+    fn native_asl_controls_the_timer_with_saved_settings(){
+        let mut run=livesplit_core::Run::new();
+        run.set_game_name("Example");
+        run.push_segment(livesplit_core::Segment::new("Finish"));
+        let engine=Arc::new(Mutex::new(crate::Engine{
+            timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,
+            path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default(),
+        }));
+        let mut adapter=Adapter{
+            engine:engine.clone(),game:"Example".into(),enabled:Arc::new(AtomicBool::new(false)),last_reset:None,
+        };
+        let executable=std::env::current_exe().unwrap();
+        let process=executable.file_name().unwrap().to_str().unwrap();
+        let marker=Box::new(1234i32);
+        let address=std::ptr::from_ref(marker.as_ref()) as usize;
+        let source=format!(r#"
+            state("{process}") {{ }}
+            startup {{
+                settings.Add("start", false, "Start the timer");
+                vars.splits = new Dictionary<int, bool> {{ {{ 0, true }} }};
+                vars.canStart = (Func<bool>)(() => settings["start"]);
+                timer.OnStart += (sender, args) => vars.started = true;
+                vars.started = false;
+            }}
+            init {{ vars.pointer = new DeepPointer(new IntPtr({address}L)); }}
+            start {{ return vars.canStart() && vars.pointer.Deref<int>(game) == 1234; }}
+            split {{ return vars.started && vars.splits[timer.CurrentSplitIndex]; }}
+            gameTime {{ return TimeSpan.FromSeconds(12); }}
+        "#);
+        let config=Config{
+            game:"Example".into(),source:String::new(),filename:"script.asl".into(),enabled:true,
+            values:BTreeMap::from([("start".into(),true)]),
+        };
+        let mut runtime=asl::Runtime::new(source.as_bytes(),&config).unwrap();
+        assert!(runtime.settings()[0].value);
+        assert_eq!(runtime.tick(&mut adapter).unwrap(),asl::Tick::Idle);
+        assert_eq!(engine.lock().unwrap().timer.current_phase(),TimerPhase::NotRunning);
+        adapter.enabled.store(true,Ordering::Release);
+        assert_eq!(runtime.tick(&mut adapter).unwrap(),asl::Tick::Updated);
+        assert_eq!(engine.lock().unwrap().timer.current_phase(),TimerPhase::Running);
+        assert_eq!(runtime.tick(&mut adapter).unwrap(),asl::Tick::Updated);
+        assert_eq!(engine.lock().unwrap().timer.current_phase(),TimerPhase::Ended);
+        std::hint::black_box(marker);
+    }
     #[test]fn variables_reach_the_timer_view(){
         let mut run=livesplit_core::Run::new();run.set_game_name("Example");run.push_segment(livesplit_core::Segment::new("Finish"));
         let engine=Arc::new(Mutex::new(crate::Engine{timer:Timer::new(run).unwrap(),has_run:true,editing:false,reset_pending:false,path:None,session:Default::default(),shortcuts:Vec::new(),app_settings:Default::default()}));
@@ -342,9 +445,8 @@ mod tests{
         assert_eq!(crate::view(&engine.lock().unwrap()).custom_variables.get("count").map(String::as_str),Some("4"));
     }
     #[test]fn filenames_and_website(){
-        assert_eq!(extension("https://github.com/a/b/releases/download/latest/test.WASM?download=1"),"wasm");
         assert!(safe_filename("script.wasm"));assert!(safe_filename("script-aabbcc.wasm"));assert!(!safe_filename("../script.wasm"));
-        let entry=AutoSplitter{names:vec!["Example".into()],description:String::new(),script_type:String::new(),
+        let entry=AutoSplitter{names:vec!["Example".into()],description:String::new(),kind:String::new(),script_type:String::new(),
             urls:vec!["https://github.com/a/b/releases/download/latest/test.wasm".into()],website:None};
         assert_eq!(website(&entry).as_deref(),Some("https://github.com/a/b"));
     }

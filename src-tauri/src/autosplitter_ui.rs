@@ -17,7 +17,8 @@ impl Panel{
         label.set_line_wrap(true);label.set_xalign(0.0);label.set_hexpand(true);
         let activate=gtk::Button::with_label("Activate");let settings=gtk::Button::with_label("Settings");let website=gtk::Button::with_label("Website");
         website.set_no_show_all(true);website.hide();
-        row.pack_start(&label,true,true,0);row.pack_start(&activate,false,false,0);row.pack_start(&settings,false,false,0);row.pack_start(&website,false,false,0);
+        row.pack_start(&label,true,true,0);row.pack_start(&activate,false,false,0);
+        row.pack_start(&settings,false,false,0);row.pack_start(&website,false,false,0);
         widget.pack_start(&row,false,false,0);
         let warning=gtk::Label::new(None);warning.set_xalign(0.0);warning.set_line_wrap(true);warning.set_no_show_all(true);
         warning.set_markup("<span foreground=\"#df3434\"><b>WARNING:</b> Allow LnxSplit to read memory for the autosplitting runtime to work.</span> <a href=\"memory\">Settings</a>");
@@ -61,14 +62,17 @@ impl Panel{
         let has_entry=self.entry.borrow().is_some();
         let busy=self.busy.get();
         self.warning.set_visible(!crate::memory_access::effective()&&(active||self.requested.get())&&!self.disabled.get());
-        self.activate.set_label(if busy{"Loading…"}else if active{"Deactivate"}else{"Activate"});
-        self.activate.set_sensitive(!busy&&(has_entry||active));
+        self.activate.set_label(if busy{"Loading…"}else if worker.is_some(){"Deactivate"}else{"Activate"});
+        self.activate.set_sensitive(!busy&&(has_entry||worker.is_some()));
         self.settings.set_sensitive(!busy&&active);
         self.website.set_visible(self.entry.borrow().as_ref().and_then(autosplitter::website).is_some());
         let notice=self.notice.borrow();
         let description=self.description.borrow();
         let error=state.as_ref().and_then(|s|s.error.as_deref());
-        let text=notice.as_deref().or(error).unwrap_or(description.as_str());
+        let installed=if worker.as_ref().is_some_and(|w|w.config.filename.ends_with(".asl")){
+            "ASL Auto Splitter"
+        }else{description.as_str()};
+        let text=notice.as_deref().or(error).unwrap_or(installed);
         self.label.set_text(text);
         let tooltip=worker.as_ref().map(|w|format!("{}\nSettings are applied to the timer when you press OK.",w.config.source));
         self.label.set_tooltip_text(tooltip.as_deref());
@@ -96,10 +100,16 @@ impl Panel{
     }
     fn activate_clicked(self:&Rc<Self>){
         if self.busy.get(){return;}
-        if self.worker().map(|w|w.status().ready).unwrap_or(false){
+        if self.worker().is_some(){
             self.draft.borrow_mut().take();self.disabled.set(true);self.requested.set(false);self.notice.borrow_mut().take();self.refresh();return;
         }
         let Some(entry)=self.entry.borrow().clone()else{return;};
+        if !self.confirm_memory_access(){return;}
+        self.requested.set(true);
+        let game=self.game.borrow().clone();let engine=self.engine.clone();
+        self.begin(move||{let config=autosplitter::install(&game,&entry)?;autosplitter::start(config,engine)});
+    }
+    fn confirm_memory_access(&self)->bool{
         if !crate::memory_access::effective(){
             let d=gtk::MessageDialog::new(Some(&self.dialog),gtk::DialogFlags::MODAL|gtk::DialogFlags::DESTROY_WITH_PARENT,
                 gtk::MessageType::Warning,gtk::ButtonsType::None,"Auto splitters may need access to game memory. Enable memory access in Settings and restart LnxSplit.");
@@ -111,13 +121,10 @@ impl Panel{
             match choice{
                 gtk::ResponseType::Yes=>crate::memory_access::open_settings(&self.dialog,self.app.clone()),
                 gtk::ResponseType::No=>{},
-                _=>return,
+                _=>return false,
             }
         }
-        if crate::memory_access::restarting(){return;}
-        self.requested.set(true);
-        let game=self.game.borrow().clone();let engine=self.engine.clone();
-        self.begin(move||{let config=autosplitter::install(&game,&entry)?;autosplitter::start(config,engine)});
+        !crate::memory_access::restarting()
     }
     fn settings_clicked(self:&Rc<Self>){
         let Some(worker)=self.worker()else{return;};

@@ -5,12 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev --no-dev-server",
-    "build": "tauri build --no-bundle",
+    "dev:asl": "npm run build:asl-host && npm run dev",
+    "build": "tauri build --no-bundle --config src-tauri/tauri.asl.conf.json",
+    "build:core": "tauri build --no-bundle",
+    "build:asl-host": "node scripts/build-asl-host.mjs",
     "preview": "python3 -m http.server 4173 --directory ui",
     "test": "node --test tests/*.test.mjs",
-    "build:deb": "tauri build --bundles deb",
-    "build:rpm": "tauri build --bundles rpm",
-    "build:binary": "tauri build --no-bundle"
+    "build:deb": "tauri build --bundles deb --config src-tauri/tauri.asl.conf.json",
+    "build:rpm": "tauri build --bundles rpm --config src-tauri/tauri.asl.conf.json",
+    "build:binary": "tauri build --no-bundle --config src-tauri/tauri.asl.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

@@ -8,7 +8,41 @@ const LIMIT:usize=8*1024*1024;
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Game { pub id:String,pub name:String }
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct AutoSplitter { pub names:Vec<String>,pub description:String,pub script_type:String,pub urls:Vec<String>,pub website:Option<String> }
+pub struct AutoSplitter { pub names:Vec<String>,pub description:String,pub kind:String,pub script_type:String,pub urls:Vec<String>,pub website:Option<String> }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum SplitterFormat { Asl, Wasm }
+
+impl SplitterFormat {
+    pub fn extension(self)->&'static str{
+        match self { Self::Asl=>"asl",Self::Wasm=>"wasm" }
+    }
+}
+
+impl AutoSplitter {
+    pub fn download(&self)->Option<(&str,SplitterFormat)>{
+        let declared=if self.script_type.eq_ignore_ascii_case("AutoSplittingRuntime"){
+            Some(SplitterFormat::Wasm)
+        }else if self.kind.eq_ignore_ascii_case("Script"){
+            Some(SplitterFormat::Asl)
+        }else{None};
+        self.urls.iter().rev().filter_map(|url|{
+            let address=url.strip_prefix("https://")?;
+            if address.is_empty()||address.chars().any(char::is_whitespace){return None;}
+            let path=address.split(['?','#']).next()?.split_once('/')?.1;
+            let filename=path.rsplit('/').next()?;
+            if filename.is_empty(){return None;}
+            let (format,explicit)=match filename.rsplit_once('.'){
+                Some((_,ext)) if ext.eq_ignore_ascii_case("wasm")=>(SplitterFormat::Wasm,true),
+                Some((_,ext)) if ext.eq_ignore_ascii_case("asl")=>(SplitterFormat::Asl,true),
+                None=>(declared?,false),
+                _=>return None,
+            };
+            Some((url.as_str(),format,explicit))
+        }).max_by_key(|(_,format,explicit)|(*format,*explicit))
+            .map(|(url,format,_)|(url,format))
+    }
+}
 
 fn agent()->&'static ureq::Agent{
     static AGENT:OnceLock<ureq::Agent>=OnceLock::new();
@@ -95,11 +129,12 @@ pub fn parse_registry(xml:&str)->Result<Vec<AutoSplitter>,String>{
         let urls:Vec<String>=node.children().filter(|n|n.has_tag_name("URLs"))
             .flat_map(|n|n.children().filter(|child|child.has_tag_name("URL")))
             .filter_map(|n|n.text()).map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();
+        let kind=val("Type");
         let script_type=val("ScriptType");
         let description=val("Description");
         let website=val("Website");
         let website=(!website.is_empty()).then_some(website);
-        if !names.is_empty(){result.push(AutoSplitter{names,description,script_type,urls,website});}
+        if !names.is_empty(){result.push(AutoSplitter{names,description,kind,script_type,urls,website});}
     }
     if result.is_empty(){return Err("Auto Splitter catalog is empty.".into());}
     Ok(result)
@@ -119,7 +154,7 @@ pub fn autosplitter<'a>(entries:&'a [AutoSplitter],name:&str)->Option<&'a AutoSp
     // A game can be listed by several splitters. Prefer portable ASR/WASM
     // over legacy Windows ASL when both are available.
     entries.iter().filter(|e|e.names.iter().any(|n|same_name(n,name)))
-        .max_by_key(|e| e.script_type.eq_ignore_ascii_case("AutoSplittingRuntime") || e.urls.iter().any(|u|u.to_lowercase().ends_with(".wasm")))
+        .max_by_key(|entry| entry.download().map(|(_,format)|format))
 }
 #[cfg(test)]
 mod tests{
@@ -141,5 +176,22 @@ mod tests{
         assert!(autosplitter(&entries,"Alias").is_some());
         assert!(autosplitter(&entries,"missing").is_none());
         assert!(parse_registry("<foo/>").is_err());
+    }
+    #[test]
+    fn uses_catalog_format_for_downloads_without_extensions(){
+        let xml=r#"<AutoSplitters>
+            <AutoSplitter><Games><Game>Example</Game></Games><Type>Component</Type>
+                <URLs><URL>https://example.org/legacy.dll</URL></URLs></AutoSplitter>
+            <AutoSplitter><Games><Game>Example</Game></Games><Type>Script</Type>
+                <URLs><URL>https://example.org/raw</URL><URL>https://example.org/helper</URL></URLs></AutoSplitter>
+            <AutoSplitter><Games><Game>Other</Game></Games><Type>Script</Type><ScriptType>AutoSplittingRuntime</ScriptType>
+                <URLs><URL>https://example.org/latest</URL></URLs></AutoSplitter>
+        </AutoSplitters>"#;
+        let entries=parse_registry(xml).unwrap();
+        assert_eq!(autosplitter(&entries,"Example").unwrap().download(),Some(("https://example.org/raw",SplitterFormat::Asl)));
+        assert_eq!(autosplitter(&entries,"Other").unwrap().download(),Some(("https://example.org/latest",SplitterFormat::Wasm)));
+        let mut entry=entries[1].clone();
+        entry.urls.push("https://example.org/test.WASM?download=1".into());
+        assert_eq!(entry.download(),Some(("https://example.org/test.WASM?download=1",SplitterFormat::Wasm)));
     }
 }

@@ -19,6 +19,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -43,9 +46,16 @@ jobs:
           set -euo pipefail
           mkdir -p release
           test -x src-tauri/target/release/lnxsplit
-          cp src-tauri/target/release/lnxsplit release/
+          host=src-tauri/target/release/asl-host
+          node scripts/build-asl-host.mjs --verify "$host/AslHost"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          cp src-tauri/target/release/lnxsplit "$stage/"
+          cp -a "$host" "$stage/"
+          cp LICENSE "$stage/"
+          tar -C "$stage" -czf release/LnxSplit-linux-x86_64.tar.gz lnxsplit asl-host LICENSE
           cp LICENSE release/
-          (cd release && sha256sum lnxsplit LICENSE > SHA256SUMS)
+          (cd release && sha256sum LnxSplit-linux-x86_64.tar.gz LICENSE > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: LnxSplit-linux-x86_64-binary

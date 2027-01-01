@@ -1,0 +1,380 @@
+using System.Diagnostics;
+using System.Dynamic;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows.Forms;
+using LiveSplit.ComponentUtil;
+using LiveSplit.Model;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
+
+namespace LnxSplit.Asl;
+
+internal static class Program
+{
+    private static void Main()
+    {
+        TextWriter protocol = Console.Out;
+        Console.SetOut(Console.Error);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Script? script = null;
+        while (Console.ReadLine() is { } line)
+        {
+            object reply;
+            try
+            {
+                using var request = JsonDocument.Parse(line);
+                var input = request.RootElement;
+                switch (input.GetProperty("command").GetString())
+                {
+                    case "load":
+                        script = new Script(input.GetProperty("source").GetString()!,
+                            input.GetProperty("settings").Deserialize<Dictionary<string, bool>>(options)!, protocol);
+                        reply = new {
+                            states = script.States, settings = script.Settings.Items, refreshRate = script.RefreshRate,
+                            notice = MessageBox.TakeNotice(),
+                        };
+                        break;
+                    case "shutdown":
+                        script?.Close();
+                        protocol.WriteLine("{}");
+                        return;
+                    default:
+                        reply = (script ?? throw new InvalidOperationException("No script loaded")).Update(input);
+                        break;
+                }
+            }
+            catch (Exception error)
+            {
+                reply = new { error = error is TargetInvocationException { InnerException: { } inner } ? inner.Message : error.Message };
+            }
+            protocol.WriteLine(JsonSerializer.Serialize(reply, options));
+        }
+    }
+}
+
+internal sealed record Field(string Name, string Kind, string? Module, List<long> Offsets);
+internal sealed record State(string Process, string? Version, List<Field> Fields);
+internal sealed record ActionBody(string Name, int Line, string Code);
+
+internal sealed class Envelope(string source)
+{
+    private readonly SourceText text = SourceText.From(source);
+    private readonly SyntaxToken[] tokens = SyntaxFactory.ParseTokens(source).ToArray();
+    private int index;
+    private SyntaxToken Next() => tokens[index].IsKind(SyntaxKind.EndOfFileToken)
+        ? throw new FormatException("Unexpected end of ASL script") : tokens[index++];
+    private bool Take(SyntaxKind kind)
+    {
+        if (!tokens[index].IsKind(kind))
+            return false;
+        index++;
+        return true;
+    }
+    private SyntaxToken Require(SyntaxKind kind)
+    {
+        var token = Next();
+        return token.IsKind(kind) ? token : throw Error(token, $"Expected {kind}");
+    }
+    private int Line(SyntaxToken token) => text.Lines.GetLinePosition(token.SpanStart).Line + 1;
+    private FormatException Error(SyntaxToken token, string message) =>
+        new($"Line {Line(token)}: {message} near '{token.Text}'");
+
+    public (List<State> States, List<ActionBody> Actions) Parse()
+    {
+        var states = new List<State>();
+        var actions = new List<ActionBody>();
+        while (!tokens[index].IsKind(SyntaxKind.EndOfFileToken))
+        {
+            var name = Require(SyntaxKind.IdentifierToken);
+            if (name.ValueText == "state")
+                states.Add(ReadState());
+            else
+                actions.Add(ReadAction(name));
+        }
+        if (states.Count == 0)
+            throw new FormatException("ASL requires at least one state descriptor");
+        return (states, actions);
+    }
+
+    private State ReadState()
+    {
+        Require(SyntaxKind.OpenParenToken);
+        string process = Require(SyntaxKind.StringLiteralToken).ValueText;
+        if (process.Length == 0 || process.IndexOfAny(['/', '\\', '\0']) != -1)
+            throw new FormatException("Invalid ASL process name");
+        string? version = Take(SyntaxKind.CommaToken) ? Require(SyntaxKind.StringLiteralToken).ValueText : null;
+        Require(SyntaxKind.CloseParenToken);
+        Require(SyntaxKind.OpenBraceToken);
+        var fields = new List<Field>();
+        while (!Take(SyntaxKind.CloseBraceToken))
+        {
+            var kind = Next();
+            string name = Require(SyntaxKind.IdentifierToken).ValueText;
+            Require(SyntaxKind.ColonToken);
+            string? module = null;
+            if (tokens[index].IsKind(SyntaxKind.StringLiteralToken))
+            {
+                module = Next().ValueText;
+                Require(SyntaxKind.CommaToken);
+            }
+            var offsets = new List<long>();
+            do
+            {
+                bool negative = Take(SyntaxKind.MinusToken);
+                var offset = Require(SyntaxKind.NumericLiteralToken);
+                long value = offset.Value switch
+                {
+                    int i => i,
+                    uint i => unchecked((int)i),
+                    long i => i,
+                    _ => throw Error(offset, "Expected an integer pointer offset")
+                };
+                offsets.Add(negative ? checked(-value) : value);
+            }
+            while (Take(SyntaxKind.CommaToken));
+            Require(SyntaxKind.SemicolonToken);
+            fields.Add(new Field(name, kind.ValueText, module, offsets));
+        }
+        return new State(process, version, fields);
+    }
+
+    private ActionBody ReadAction(SyntaxToken name)
+    {
+        var open = Require(SyntaxKind.OpenBraceToken);
+        int depth = 1;
+        while (true)
+        {
+            var token = Next();
+            if (token.IsKind(SyntaxKind.OpenBraceToken))
+                depth++;
+            else if (token.IsKind(SyntaxKind.CloseBraceToken) && --depth == 0)
+                return new ActionBody(name.ValueText, Line(open),
+                    source[open.Span.End..token.SpanStart]);
+        }
+    }
+}
+
+public abstract class CompiledAction
+{
+    public string version = "";
+    public double refreshRate = 60;
+    protected static void print(object? value) => Console.Error.WriteLine(value);
+    public abstract object? Execute(LiveSplitState timer, dynamic old, dynamic current, dynamic vars, Process? game, AslSettings settings);
+}
+
+internal sealed class Script
+{
+    private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
+    private static readonly JsonSerializerOptions FloatOptions = new()
+    {
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+    };
+    private readonly Dictionary<string, CompiledAction> actions = new(StringComparer.Ordinal);
+    private readonly ExpandoObject variables = new();
+    private readonly LiveSplitState timer = new();
+    private readonly TextWriter protocol;
+    private Process? process;
+    private ExpandoObject current = new();
+    private ExpandoObject old = new();
+    private string version = "";
+    public double RefreshRate { get; private set; } = 60;
+    public List<State> States { get; }
+    public AslSettings Settings { get; }
+
+    public Script(string source, Dictionary<string, bool> overrides, TextWriter protocol)
+    {
+        this.protocol = protocol;
+        var envelope = new Envelope(source).Parse();
+        States = envelope.States;
+        Settings = new AslSettings(overrides);
+        Compile(envelope.Actions);
+        Call("startup");
+    }
+
+    private void Compile(List<ActionBody> bodies)
+    {
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator).Append(typeof(CompiledAction).Assembly.Location).Distinct()
+            .Select(path => MetadataReference.CreateFromFile(path)).ToArray();
+        var trees = bodies.Select(body =>
+        {
+            if (body.Name is not ("startup" or "shutdown" or "init" or "exit" or "update" or "start" or "split" or "reset"
+                or "isLoading" or "gameTime" or "onStart" or "onSplit" or "onReset"))
+                throw new FormatException($"Line {body.Line}: unknown ASL action {body.Name}");
+            var source = $$"""
+                using System;
+                using System.Buffers;
+                using System.Collections;
+                using System.Collections.Generic;
+                using System.Diagnostics;
+                using System.Dynamic;
+                using System.IO;
+                using System.Linq;
+                using System.Reflection;
+                using System.Text;
+                using System.Text.Json;
+                using System.Text.Json.Nodes;
+                using System.Text.RegularExpressions;
+                using System.Threading;
+                using System.Windows.Forms;
+                using LiveSplit.ComponentUtil;
+                using LiveSplit.Model;
+                using LnxSplit.Asl;
+
+                public sealed class Action_{{body.Name}} : CompiledAction
+                {
+                    public override object Execute(LiveSplitState timer, dynamic old, dynamic current, dynamic vars, Process game, AslSettings settings)
+                    {
+                        var modules = game?.ModulesWow64Safe();
+                        var memory = game;
+                        #line {{body.Line}} "script.asl"
+                        {{body.Code}}
+                        #line default
+                        return null;
+                    }
+                }
+                """;
+            var tree = CSharpSyntaxTree.ParseText(source, ParseOptions);
+            // ASL permits a bare return from an action. Leave the returns of nested
+            // C# functions and delegates to Roslyn.
+            var root = tree.GetRoot();
+            var bareReturns = root.DescendantNodes().OfType<ReturnStatementSyntax>()
+                .Where(node => node.Expression is null && !node.Ancestors().TakeWhile(parent => parent is not MethodDeclarationSyntax)
+                    .Any(parent => parent is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax));
+            return tree.WithRootAndOptions(root.ReplaceNodes(bareReturns,
+                (node, _) => node.WithExpression(SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression))), ParseOptions);
+        });
+        var compilation = CSharpCompilation.Create("ASL_" + Guid.NewGuid().ToString("N"), trees, references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        using var image = new MemoryStream();
+        var result = compilation.Emit(image);
+        if (!result.Success)
+            throw new FormatException(string.Join("\n", result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Take(12)));
+        var assembly = Assembly.Load(image.ToArray());
+        foreach (var body in bodies)
+            actions.Add(body.Name, (CompiledAction)Activator.CreateInstance(assembly.GetType("Action_" + body.Name)!)!);
+    }
+
+    private object? Call(string name)
+    {
+        if (!actions.TryGetValue(name, out var action))
+            return null;
+        action.version = version;
+        action.refreshRate = RefreshRate;
+        try
+        {
+            object? result = action.Execute(timer, old, current, variables, process, Settings);
+            version = action.version;
+            if (double.IsFinite(action.refreshRate))
+                RefreshRate = Math.Clamp(action.refreshRate, 1, 300);
+            return result;
+        }
+        catch (Exception error)
+        {
+            throw new InvalidOperationException($"ASL {name}: {error.Message}", error);
+        }
+    }
+
+    public object Update(JsonElement input)
+    {
+        var command = input.GetProperty("command").GetString();
+        if (input.GetProperty("timer") is { ValueKind: JsonValueKind.Object } timerState)
+            timer.Refresh(timerState);
+        if (command == "exit")
+        {
+            Exit();
+        }
+        else
+        {
+            var fields = States[input.GetProperty("state").GetInt32()].Fields;
+            old = Samples(input.GetProperty("old"), fields);
+            current = Samples(input.GetProperty("current"), fields);
+            if (command == "init")
+            {
+                process?.Dispose();
+                process = Process.GetProcessById(input.GetProperty("pid").GetInt32());
+                var modules = input.GetProperty("modules").Deserialize<GameModule[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+                GameMemory.Current = new GameMemory(protocol, process.Id, input.GetProperty("pointerSize").GetInt32(), modules);
+                version = "";
+                Call("init");
+            }
+            else if (command == "tick")
+            {
+                if (input.TryGetProperty("event", out var signal) && signal.GetString() is { } name)
+                {
+                    var previous = Enum.Parse<TimerPhase>(input.GetProperty("previousPhase").GetString()!);
+                    timer.Notify(name, previous);
+                    Call(name);
+                }
+                if (Call("update") is not false)
+                {
+                    if (timer.CurrentPhase == TimerPhase.NotRunning && Call("start") is true && Settings.StartEnabled)
+                        timer.Enqueue("start");
+                    else if (timer.CurrentPhase == TimerPhase.Running)
+                    {
+                        if (Call("isLoading") is bool loading)
+                            timer.IsGameTimePaused = loading;
+                        if (Call("gameTime") is TimeSpan time)
+                            timer.SetGameTime(time);
+                        if (Call("reset") is true && Settings.ResetEnabled)
+                            timer.Enqueue("reset");
+                        else if (Call("split") is true && Settings.SplitEnabled)
+                            timer.Enqueue("split");
+                    }
+                }
+            }
+            else
+                throw new InvalidOperationException("Unknown ASL host command");
+        }
+        return new { version, refreshRate = RefreshRate, notice = MessageBox.TakeNotice(), commands = timer.Drain() };
+    }
+
+    private static ExpandoObject Samples(JsonElement source, List<Field> fields)
+    {
+        var values = new ExpandoObject();
+        var properties = (IDictionary<string, object?>)values;
+        foreach (var field in fields)
+        {
+            if (!source.TryGetProperty(field.Name, out var raw) || raw.ValueKind == JsonValueKind.Null)
+                continue;
+            properties[field.Name] = field.Kind switch
+            {
+                "bool" => raw.GetBoolean(),
+                "byte" => raw.GetByte(),
+                "sbyte" => raw.GetSByte(),
+                "short" => raw.GetInt16(),
+                "ushort" => raw.GetUInt16(),
+                "int" => raw.GetInt32(),
+                "uint" => raw.GetUInt32(),
+                "long" => raw.GetInt64(),
+                "ulong" => raw.GetUInt64(),
+                "float" => raw.Deserialize<float>(FloatOptions),
+                "double" => raw.Deserialize<double>(FloatOptions),
+                _ => raw.GetString(),
+            };
+        }
+        return values;
+    }
+
+    private void Exit()
+    {
+        if (process is null)
+            return;
+        process.Dispose();
+        process = null;
+        GameMemory.Current = null;
+        current = new ExpandoObject();
+        old = new ExpandoObject();
+        Call("exit");
+    }
+
+    public void Close()
+    {
+        Exit();
+        Call("shutdown");
+    }
+}

@@ -8,10 +8,12 @@ test("release scripts build the standalone binary, DEB and RPM independently",()
  const config=JSON.parse(read("../src-tauri/tauri.conf.json"));
  assert.deepEqual(config.bundle.targets,["deb","rpm"]);
  for(const format of ["deb","rpm"]){
-  assert.equal(pkg.scripts["build:"+format],"tauri build --bundles "+format);
+  assert.equal(pkg.scripts["build:"+format],"tauri build --bundles "+format+" --config src-tauri/tauri.asl.conf.json");
  }
- assert.equal(pkg.scripts["build:binary"],"tauri build --no-bundle");
+ assert.equal(pkg.scripts["build:binary"],"tauri build --no-bundle --config src-tauri/tauri.asl.conf.json");
  assert.equal(pkg.scripts.build,pkg.scripts["build:binary"]);
+ assert.equal(pkg.scripts["build:core"],"tauri build --no-bundle");
+ assert.equal(pkg.scripts["dev:asl"],"npm run build:asl-host && npm run dev");
  assert.equal(pkg.scripts["build:appimage"],undefined);
  assert.equal(pkg.scripts["build:linux"],undefined);
  assert.equal(existsSync(new URL("../examples",import.meta.url)),false);
@@ -32,9 +34,24 @@ test("each Linux build workflow is manual and collects its own output",()=>{
   assert.ok(workflow.includes("sha256sum"));
   assert.ok(workflow.includes("cp LICENSE release/"));
   assert.ok(workflow.includes("if-no-files-found: error"));
+  assert.ok(workflow.includes("actions/setup-dotnet@"));
+  assert.ok(workflow.includes("build-asl-host.mjs --verify"));
   assert.ok(workflow.includes(format==="binary" ? "test -x src-tauri/target/release/lnxsplit" : "bundle/"+format));
   assert.doesNotMatch(workflow,/appimage|libfuse/i);
  }
+});
+
+test("the ASL host is a self-contained package resource",()=>{
+ const overlay=JSON.parse(read("../src-tauri/tauri.asl.conf.json"));
+ assert.equal(overlay.build.beforeBuildCommand,"npm run build:asl-host");
+ assert.deepEqual(overlay.bundle.resources,{"target/asl-host/":"asl-host/"});
+ const publisher=read("../scripts/build-asl-host.mjs");
+ assert.match(publisher,/"--self-contained", "true"/);
+ const binary=read("../.github/workflows/build-binary.yml");
+ assert.match(binary,/tar .*lnxsplit asl-host LICENSE/);
+ const launcher=read("../src-tauri/src/autosplitter/asl/host.rs");
+ assert.match(launcher,/Command::new\(path\)/);
+ assert.doesNotMatch(launcher,/ureq|sdk_command/);
 });
 
 test("MIT license is declared in manifests and README",()=>{

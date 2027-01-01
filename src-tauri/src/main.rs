@@ -13,7 +13,7 @@ use recent_splits::HistoryKind;
 use livesplit_core::{Run, Segment, Timer, TimerPhase, TimingMethod, TimeSpan};
 use serde::{Deserialize,Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 struct Engine {
@@ -679,6 +679,7 @@ fn main() {
             }
         }
     }).setup(move |app| {
+        if let Ok(path)=app.path().resource_dir(){autosplitter::set_resource_dir(path);}
         // Select the native visual before creating GTK / WebKit surfaces.
         // Changing CSS opacity after creation cannot fix an ARGB X11 window.
         let wayland=app_settings::actual_wayland();

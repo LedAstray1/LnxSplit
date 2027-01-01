@@ -1,0 +1,4 @@
+{
+  "build": { "beforeBuildCommand": "npm run build:asl-host" },
+  "bundle": { "resources": { "target/asl-host/": "asl-host/" } }
+}

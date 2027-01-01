@@ -19,6 +19,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -47,6 +50,17 @@ jobs:
             echo "Expected a .deb package, but none was produced." >&2
             exit 1
           fi
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          for file in "${files[@]}"; do
+            package=$(realpath "$file")
+            dpkg-deb --extract "$package" "$stage"
+            host=$(find "$stage" -path '*/asl-host/AslHost' -type f -print -quit)
+            test -n "$host"
+            node scripts/build-asl-host.mjs --verify "$host"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+          done
           cp "${files[@]}" release/
           cp LICENSE release/
           (cd release && sha256sum ./*.deb LICENSE > SHA256SUMS)
