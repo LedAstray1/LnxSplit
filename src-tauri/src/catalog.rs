@@ -50,7 +50,7 @@ fn agent()->&'static ureq::Agent{
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(10))
         .timeout_write(Duration::from_secs(5))
-        .user_agent("LnxSplit/0.1.0").build())
+        .user_agent(concat!("LnxSplit/", env!("CARGO_PKG_VERSION"))).build())
 }
 fn body(request:ureq::Request)->Result<String,String>{
     let response=request.call().map_err(|e|e.to_string())?;

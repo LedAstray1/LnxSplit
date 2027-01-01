@@ -79,7 +79,7 @@ pub fn website(entry:&AutoSplitter)->Option<String>{
 pub fn install(game:&str,entry:&AutoSplitter)->Result<Config,String>{
     let (source,format)=entry.download().ok_or("No supported HTTPS auto splitter is available for this game. LnxSplit supports WASM and compatible ASL scripts.")?;
     let agent=ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(30))
-        .timeout(Duration::from_secs(90)).user_agent("LnxSplit/0.1.0").build();
+        .timeout(Duration::from_secs(90)).user_agent(concat!("LnxSplit/", env!("CARGO_PKG_VERSION"))).build();
     let response=agent.get(source).call().map_err(|e|format!("Download failed: {e}"))?;
     if !https(response.get_url()){return Err("The download redirected to an insecure URL.".into());}
     install_bytes(game,source.to_owned(),format.extension(),response.into_reader())
