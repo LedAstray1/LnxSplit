@@ -263,7 +263,9 @@ pub fn start(config:Config,engine:Shared)->Result<Arc<Worker>,String>{
 }
 
 fn start_asl(config:Config,engine:Shared,data:&[u8])->Result<Arc<Worker>,String>{
-    let mut runtime=asl::Runtime::new(data,&config)
+    let snapshot=engine.lock().ok().filter(|engine|engine.has_run)
+        .map(|engine|asl::TimerSnapshot::capture(&engine.timer));
+    let mut runtime=asl::Runtime::new(data,&config,snapshot)
         .map_err(|error|format!("Could not load ASL for {}.\n{}\n{error}",config.game,config.source))?;
     let status=Arc::new(Mutex::new(Status{ready:true,error:None,settings:runtime.settings()}));
     let enabled=Arc::new(AtomicBool::new(false));
@@ -428,7 +430,7 @@ mod tests{
             game:"Example".into(),source:String::new(),filename:"script.asl".into(),enabled:true,
             values:BTreeMap::from([("start".into(),true)]),
         };
-        let mut runtime=asl::Runtime::new(source.as_bytes(),&config).unwrap();
+        let mut runtime=asl::Runtime::new(source.as_bytes(),&config,None).unwrap();
         assert!(runtime.settings()[0].value);
         assert_eq!(runtime.tick(&mut adapter).unwrap(),asl::Tick::Idle);
         assert_eq!(engine.lock().unwrap().timer.current_phase(),TimerPhase::NotRunning);

@@ -33,10 +33,16 @@ the timer.
 The host uses Roslyn to compile ASL actions as C# and runs them as the current
 user in a separate process. LnxSplit supplies timer state and read-only access
 to the attached game, including pointer chains, signature scanning, and memory
-watchers. Auto splitters can expose nested settings with tooltips in the
-settings dialog. Compatibility depends on the game build and the APIs the
-script uses. Interactive Windows dialogs, the Windows clipboard, and third-party
-LiveSplit components currently require additional support.
+watchers. Scripts can inspect run segments and comparisons, use `TimerModel`
+to control the timer, and expose nested settings with tooltips. Compatibility
+depends on the game build and the APIs the script uses. Interactive Windows
+dialogs, the Windows clipboard, memory writes, and third-party LiveSplit
+components currently require additional support.
+
+For scripts that read game logs, the host translates Windows path separators
+and resolves mapped drive letters using the attached game's Wine or Proton
+prefix. Native Linux games can also use ASL when the script recognizes the
+process and the game exposes the log format or memory state it expects.
 
 ## Installation
 

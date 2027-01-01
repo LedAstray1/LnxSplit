@@ -1,7 +1,7 @@
 use super::{Field, FieldType, Sample, State, Value};
 use serde::Serialize;
 use std::{collections::BTreeMap, fs::{self, File}, io,
-    os::unix::fs::{FileExt, MetadataExt}, path::{Path, PathBuf}};
+    os::unix::{ffi::OsStrExt, fs::{FileExt, MetadataExt}}, path::{Path, PathBuf}};
 
 pub(super) struct Process {
     dir: PathBuf,
@@ -18,6 +18,13 @@ pub(super) struct Module {
     file_name: String,
     base_address: u64,
     memory_size: u64,
+    entry_point: u64,
+}
+
+struct PeLayout {
+    pointer_size: usize,
+    image_size: u64,
+    entry_point: u64,
 }
 
 fn basename(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(path) }
@@ -76,7 +83,8 @@ fn modules(maps: &str) -> BTreeMap<String, Module> {
         let Some(base) = start.checked_sub(offset) else { continue; };
         let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else { continue; };
         let module = modules.entry(name.to_ascii_lowercase()).or_insert_with(|| Module {
-            name: name.to_owned(), file_name: path.to_owned(), base_address: base, memory_size: end.saturating_sub(base),
+            name: name.to_owned(), file_name: path.to_owned(), base_address: base,
+            memory_size: end.saturating_sub(base), entry_point: 0,
         });
         if module.file_name == path {
             let high = module.base_address.saturating_add(module.memory_size).max(end);
@@ -109,19 +117,43 @@ impl Process {
         let mut modules: Vec<_> = modules(&fs::read_to_string(self.dir.join("maps"))?).into_values().collect();
         modules.sort_by_key(|module| (!same_name(&module.name, &self.executable), module.base_address));
         let mut pointer_size = self.pointer_size;
-        if let Some(main) = modules.first_mut().filter(|module| same_name(&module.name, &self.executable)) {
-            if let Some((size, image_size)) = self.pe_layout(main.base_address) {
-                pointer_size = size;
-                if image_size > 0 {
-                    main.memory_size = image_size;
+        for module in &mut modules {
+            if let Some(image) = self.pe_layout(module.base_address) {
+                if same_name(&module.name, &self.executable) {
+                    pointer_size = image.pointer_size;
                 }
+                if image.image_size > 0 {
+                    module.memory_size = image.image_size;
+                }
+                module.entry_point = image.entry_point;
             }
         }
         Ok((modules, pointer_size))
     }
 
+    pub(super) fn wine_prefix(&self, modules: &[Module]) -> Option<PathBuf> {
+        let image = modules.first()?;
+        if !same_name(&image.name, &self.executable) || !image.name.to_ascii_lowercase().ends_with(".exe") {
+            return None;
+        }
+        let environment = fs::read(self.dir.join("environ")).unwrap_or_default();
+        let path_from_env = |key: &[u8]| environment.split(|&byte| byte == 0)
+            .find_map(|field| field.strip_prefix(key))
+            .map(|bytes| Path::new(std::ffi::OsStr::from_bytes(bytes)))
+            .filter(|path| path.is_absolute());
+        [
+            path_from_env(b"WINEPREFIX=").map(Path::to_path_buf),
+            path_from_env(b"STEAM_COMPAT_DATA_PATH=").map(|path| path.join("pfx")),
+            Path::new(&image.file_name).ancestors()
+                .find(|path| path.file_name().is_some_and(|name| name == "drive_c"))
+                .and_then(Path::parent).map(Path::to_path_buf),
+            path_from_env(b"HOME=").map(|path| path.join(".wine")),
+        ].into_iter().flatten()
+            .find(|prefix| prefix.join("drive_c").is_dir() || prefix.join("dosdevices").is_dir())
+    }
+
     // A Wine loader's ELF class may differ from the game's PE pointer width.
-    fn pe_layout(&self, base: u64) -> Option<(usize, u64)> {
+    fn pe_layout(&self, base: u64) -> Option<PeLayout> {
         let mut dos = [0; 64];
         self.memory.read_exact_at(&mut dos, base).ok()?;
         if !dos.starts_with(b"MZ") { return None; }
@@ -137,7 +169,9 @@ impl Process {
             _ => return None,
         };
         let image_size = u64::from(u32::from_le_bytes(pe[80..84].try_into().unwrap()));
-        Some((pointer_size, image_size))
+        let entry_offset = u64::from(u32::from_le_bytes(pe[40..44].try_into().unwrap()));
+        let entry_point = if entry_offset == 0 || entry_offset >= image_size { 0 } else { base.checked_add(entry_offset)? };
+        Some(PeLayout { pointer_size, image_size, entry_point })
     }
 
     pub(super) fn sample(&self, state: &State, previous: Option<&Sample>) -> io::Result<Sample> {
@@ -146,21 +180,15 @@ impl Process {
         let main = modules.get(&self.executable).or_else(|| modules.values().find(|module| same_name(&module.name, &self.executable)))
             .map(|module| module.base_address);
         let pointer_size = main.and_then(|base| self.pe_layout(base))
-            .map_or(self.pointer_size, |(size, _)| size);
+            .map_or(self.pointer_size, |image| image.pointer_size);
         state.fields.iter().map(|field| {
             let base = field.module.as_ref().filter(|name| !name.is_empty())
-                .map_or(main, |name| modules.get(&basename(name).to_ascii_lowercase()).map(|module| module.base_address))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!(
-                    "{}: module {} is not mapped", field.name, field.module.as_deref().unwrap_or(&self.executable)
-                )))?;
-            let value = match self.read_field(field, base, pointer_size) {
-                Ok(value) => value,
-                // A pointer chain can go away between rooms while other game
-                // state, such as the loading flag, remains available.
-                Err(_) if field.offsets.len() > 1 => previous.and_then(|previous| previous.get(&field.name)).cloned()
-                    .unwrap_or_else(|| field.kind.default_value()),
-                Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", field.name))),
-            };
+                .map_or(main, |name| modules.get(&basename(name).to_ascii_lowercase()).map(|module| module.base_address));
+            // Modules and pointers may disappear independently. Keep the last
+            // readable value for that field while sampling the rest normally.
+            let value = base.and_then(|base| self.read_field(field, base, pointer_size).ok())
+                .or_else(|| previous.and_then(|sample| sample.get(&field.name)).cloned())
+                .unwrap_or_else(|| field.kind.default_value());
             Ok((field.name.clone(), value))
         }).collect()
     }
@@ -184,6 +212,13 @@ impl Process {
             let data = self.read_at(address, size)?;
             if matches!(field.kind, FieldType::Bytes(_)) {
                 return Ok(Value::Bytes(data));
+            }
+            if data.get(1) == Some(&0) {
+                let utf16 = data.chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|&unit| unit != 0)
+                    .collect::<Vec<_>>();
+                return Ok(Value::Text(String::from_utf16_lossy(&utf16)));
             }
             let end = data.iter().position(|&b| b == 0).unwrap_or(size);
             return Ok(Value::Text(String::from_utf8_lossy(&data[..end]).into_owned()));

@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -7,25 +9,29 @@ using System.Text.Json.Serialization;
 
 namespace LiveSplit.ComponentUtil;
 
-public sealed record ProcessModuleWow64Safe(string Name, string FileName, [property: JsonPropertyName("baseAddress")] ulong Address, ulong MemorySize)
+public sealed record ProcessModuleWow64Safe(string Name, string FileName,
+    [property: JsonPropertyName("baseAddress")] ulong Address, ulong MemorySize, ulong EntryPoint = 0)
 {
     private ModuleVersionInfo? versionInfo;
     public string ModuleName => Name;
     [JsonIgnore]
     public IntPtr BaseAddress => unchecked((IntPtr)(long)Address);
+    [JsonIgnore]
+    public IntPtr EntryPointAddress => unchecked((IntPtr)(long)EntryPoint);
     public int ModuleMemorySize => (int)Math.Min(MemorySize, (ulong)int.MaxValue);
     [JsonIgnore]
     public ModuleVersionInfo FileVersionInfo => versionInfo ??= ModuleVersionInfo.Read(FileName);
     public override string ToString() => ModuleName;
 }
 
-public enum ReadStringType { AutoDetect, UTF8, UTF16, ASCII }
+public enum ReadStringType { AutoDetect, ASCII, UTF8, UTF16 }
 
 // Use the read-only handle opened by LnxSplit for this game. The worker never
 // receives the application's Linux memory-reading capability.
 internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, ProcessModuleWow64Safe[] modules)
 {
     private const int ChunkSize = 64 * 1024;
+    private static readonly ConcurrentDictionary<Type, Func<GameMemory, IntPtr, object?>> Readers = new();
     [ThreadStatic] internal static GameMemory? Current;
     private readonly int processId = pid;
     internal ProcessModuleWow64Safe[] Modules => modules;
@@ -120,9 +126,35 @@ internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, 
         value = default;
         if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
             return false;
+        if (PointerSize == 4 && (typeof(T) == typeof(IntPtr) || typeof(T) == typeof(UIntPtr)))
+        {
+            byte[]? pointer = Read(address, 4);
+            if (pointer is null)
+                return false;
+            uint raw = BitConverter.ToUInt32(pointer);
+            object nativePointer = typeof(T) == typeof(IntPtr) ? (object)new IntPtr(raw) : new UIntPtr(raw);
+            value = (T)nativePointer;
+            return true;
+        }
         byte[]? bytes = Read(address, Unsafe.SizeOf<T>());
         return bytes is not null && MemoryMarshal.TryRead(bytes, out value);
     }
+
+    internal bool TryRead(IntPtr address, Type type, out object? value)
+    {
+        value = null;
+        if (!type.IsValueType || type == typeof(void) || type.IsByRefLike ||
+            type.ContainsGenericParameters || Nullable.GetUnderlyingType(type) is not null)
+            return false;
+        var reader = Readers.GetOrAdd(type, static item => typeof(GameMemory)
+            .GetMethod(nameof(ReadBoxed), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(item).CreateDelegate<Func<GameMemory, IntPtr, object?>>());
+        value = reader(this, address);
+        return value is not null;
+    }
+
+    private static object? ReadBoxed<T>(GameMemory memory, IntPtr address) where T : struct =>
+        memory.TryRead(address, out T value) ? value : null;
 }
 
 public static class ExtensionMethods
@@ -136,11 +168,16 @@ public static class ExtensionMethods
         (result = process.ReadBytes(address, count)) is not null;
     public static bool ReadValue<T>(this Process process, IntPtr address, out T value) where T : struct =>
         GameMemory.For(process).TryRead(address, out value);
+    public static bool ReadValue(this Process process, IntPtr address, Type type, out object? value) =>
+        GameMemory.For(process).TryRead(address, type, out value);
     public static T ReadValue<T>(this Process process, IntPtr address, T default_ = default) where T : struct =>
         process.ReadValue(address, out T value) ? value : default_;
 
     public static bool ReadPointer(this Process process, IntPtr address, out IntPtr pointer) =>
         TryReadPointer(process, address, process.Is64Bit(), out pointer);
+
+    public static bool ReadPointer(this Process process, IntPtr address, bool is64Bit, out IntPtr pointer) =>
+        TryReadPointer(process, address, is64Bit, out pointer);
 
     public static IntPtr ReadPointer(this Process process, IntPtr address, IntPtr default_ = default) =>
         process.ReadPointer(address, out IntPtr pointer) ? pointer : default_;
@@ -162,6 +199,17 @@ public static class ExtensionMethods
     public static bool ReadString(this Process process, IntPtr address, ReadStringType type, int count, out string? value) =>
         (value = process.ReadString(address, type, count)) is not null;
 
+    public static bool ReadString(this Process process, IntPtr address, StringBuilder buffer) =>
+        process.ReadString(address, ReadStringType.AutoDetect, buffer);
+
+    public static bool ReadString(this Process process, IntPtr address, ReadStringType type, StringBuilder buffer)
+    {
+        if (process.ReadString(address, type, buffer.Capacity) is not { } value)
+            return false;
+        buffer.Append(value);
+        return true;
+    }
+
     public static string? ReadString(this Process process, IntPtr address, ReadStringType type, int count, string? default_ = null)
     {
         var bytes = process.ReadBytes(address, count);
@@ -178,6 +226,28 @@ public static class ExtensionMethods
         int end = text.IndexOf('\0');
         return end < 0 ? text : text[..end];
     }
+
+    public static float ToFloatBits(this uint value) => BitConverter.UInt32BitsToSingle(value);
+    public static uint ToUInt32Bits(this float value) => BitConverter.SingleToUInt32Bits(value);
+    public static bool BitEquals(this float value, float other) => value.ToUInt32Bits() == other.ToUInt32Bits();
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Vector3f(float x, float y, float z)
+{
+    public float X { get; set; } = x;
+    public float Y { get; set; } = y;
+    public float Z { get; set; } = z;
+    public readonly int IX => (int)X;
+    public readonly int IY => (int)Y;
+    public readonly int IZ => (int)Z;
+    public readonly float Distance(Vector3f other) =>
+        System.Numerics.Vector3.Distance(new(X, Y, Z), new(other.X, other.Y, other.Z));
+    public readonly float DistanceXY(Vector3f other) =>
+        System.Numerics.Vector2.Distance(new(X, Y), new(other.X, other.Y));
+    public readonly bool BitEqualsXY(Vector3f other) => X.BitEquals(other.X) && Y.BitEquals(other.Y);
+    public readonly bool BitEquals(Vector3f other) => BitEqualsXY(other) && Z.BitEquals(other.Z);
+    public override readonly string ToString() => $"({X}, {Y}, {Z})";
 }
 
 public sealed class DeepPointer
@@ -250,4 +320,10 @@ public sealed class DeepPointer
 
     public bool DerefString(Process process, ReadStringType type, int count, out string? value) =>
         (value = DerefString(process, type, count)) is not null;
+
+    public bool DerefString(Process process, StringBuilder buffer) =>
+        DerefString(process, ReadStringType.AutoDetect, buffer);
+
+    public bool DerefString(Process process, ReadStringType type, StringBuilder buffer) =>
+        DerefOffsets(process, out var address) && process.ReadString(address, type, buffer);
 }

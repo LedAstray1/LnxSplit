@@ -36,10 +36,11 @@ internal static class Program
                         break;
                     case "load":
                         script = new Script(input.GetProperty("source").GetString()!,
-                            input.GetProperty("settings").Deserialize<Dictionary<string, bool>>(options)!, protocol);
+                            input.GetProperty("settings").Deserialize<Dictionary<string, bool>>(options)!,
+                            input.TryGetProperty("timer", out var initialTimer) ? initialTimer : default, protocol);
                         reply = new {
                             states = script.States, settings = script.Settings.Items, refreshRate = script.RefreshRate,
-                            notice = MessageBox.TakeNotice(),
+                            notice = MessageBox.TakeNotice(), commands = script.TakeCommands(),
                         };
                         break;
                     case "shutdown":
@@ -62,6 +63,8 @@ internal static class Program
 
 internal sealed record Field(string Name, string Kind, string? Module, List<long> Offsets);
 internal sealed record State(string Process, string? Version, List<Field> Fields);
+internal sealed class ActionException(string name, Exception cause)
+    : Exception($"ASL {name}: {cause.Message}", cause);
 internal sealed record ActionBody(string Name, int Line, string Code)
 {
     internal bool HasCode => SyntaxFactory.ParseTokens(Code).Any(token => !token.IsKind(SyntaxKind.EndOfFileToken));
@@ -102,8 +105,6 @@ internal sealed class Envelope(string source)
             else
                 actions.Add(ReadAction(name));
         }
-        if (states.Count == 0)
-            throw new FormatException("ASL requires at least one state descriptor");
         return (states, actions);
     }
 
@@ -119,6 +120,8 @@ internal sealed class Envelope(string source)
         var fields = new List<Field>();
         while (!Take(SyntaxKind.CloseBraceToken))
         {
+            if (Take(SyntaxKind.SemicolonToken))
+                continue;
             var kind = Next();
             string name = Require(SyntaxKind.IdentifierToken).ValueText;
             Require(SyntaxKind.ColonToken);
@@ -132,6 +135,8 @@ internal sealed class Envelope(string source)
             do
             {
                 bool negative = Take(SyntaxKind.MinusToken);
+                if (!negative)
+                    Take(SyntaxKind.PlusToken);
                 var offset = Require(SyntaxKind.NumericLiteralToken);
                 long value = offset.Value switch
                 {
@@ -143,7 +148,8 @@ internal sealed class Envelope(string source)
                 offsets.Add(negative ? checked(-value) : value);
             }
             while (Take(SyntaxKind.CommaToken));
-            Require(SyntaxKind.SemicolonToken);
+            if (!tokens[index].IsKind(SyntaxKind.CloseBraceToken))
+                Require(SyntaxKind.SemicolonToken);
             fields.Add(new Field(name, kind.ValueText, module, offsets));
         }
         return new State(process, version, fields);
@@ -214,25 +220,31 @@ internal sealed class Script
     public List<State> States { get; }
     public AslSettings Settings { get; }
 
-    public Script(string source, Dictionary<string, bool> overrides, TextWriter protocol)
+    public Script(string source, Dictionary<string, bool> overrides, JsonElement initialTimer, TextWriter protocol)
     {
         this.protocol = protocol;
         var envelope = new Envelope(source).Parse();
         States = envelope.States;
         Settings = new AslSettings(overrides);
         var assembly = Assembly.Load(Compile(envelope.Actions));
-        foreach (var body in envelope.Actions)
-            actions.Add(body.Name, (CompiledAction)Activator.CreateInstance(assembly.GetType("Action_" + body.Name)!)!);
-        Settings.ConfigureActions(envelope.Actions);
-        usesGameTime = envelope.Actions.Any(action => action.HasCode && action.Name is ("isLoading" or "gameTime"));
+        for (int index = 0; index < envelope.Actions.Count; index++)
+            actions[envelope.Actions[index].Name] =
+                (CompiledAction)Activator.CreateInstance(assembly.GetType($"Action_{index}")!)!;
+        var activeBodies = envelope.Actions.GroupBy(body => body.Name).Select(group => group.Last()).ToArray();
+        Settings.ConfigureActions(activeBodies);
+        usesGameTime = activeBodies.Any(action => action.HasCode && action.Name is ("isLoading" or "gameTime"));
+        if (initialTimer.ValueKind == JsonValueKind.Object)
+            timer.Refresh(initialTimer);
         Call("startup");
     }
 
     internal static void Check(string source) => Compile(new Envelope(source).Parse().Actions);
 
+    internal List<TimerCommand> TakeCommands() => timer.Drain();
+
     private static byte[] Compile(List<ActionBody> bodies)
     {
-        var trees = bodies.Select(body =>
+        var trees = bodies.Select((body, index) =>
         {
             if (body.Name is not ("startup" or "shutdown" or "init" or "exit" or "update" or "start" or "split" or "reset"
                 or "isLoading" or "gameTime" or "onStart" or "onSplit" or "onReset"))
@@ -253,18 +265,19 @@ internal sealed class Script
                 using System.Text.RegularExpressions;
                 using System.Threading;
                 using System.Windows.Forms;
+                using LiveSplit.Options;
                 using LiveSplit.ComponentUtil;
                 using LiveSplit.Model;
                 using LnxSplit.Asl;
 
-                public sealed class Action_{{body.Name}} : CompiledAction
+                public sealed class Action_{{index}} : CompiledAction
                 {
                     public override object Execute(LiveSplitState timer, dynamic old, dynamic current, dynamic vars, Process game, AslSettings settings)
                     {
                         var modules = game?.ModulesWow64Safe();
                         var memory = game;
                         #line {{body.Line}} "script.asl"
-                        {{body.Code}}
+                        {{body.Code}};
                         #line default
                         return null;
                     }
@@ -283,6 +296,12 @@ internal sealed class Script
         });
         var compilation = CSharpCompilation.Create("ASL_" + Guid.NewGuid().ToString("N"), trees, References.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        var pathAwareTrees = compilation.SyntaxTrees.Select(tree =>
+        {
+            var rewritten = new ScriptPathAccess(compilation.GetSemanticModel(tree)).Visit(tree.GetRoot());
+            return tree.WithRootAndOptions(rewritten!, ParseOptions);
+        }).ToArray();
+        compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(pathAwareTrees);
         using var image = new MemoryStream();
         var result = compilation.Emit(image);
         if (!result.Success)
@@ -306,13 +325,30 @@ internal sealed class Script
         }
         catch (Exception error)
         {
-            throw new InvalidOperationException($"ASL {name}: {error.Message}", error);
+            throw new ActionException(name, error);
         }
     }
 
     public object Update(JsonElement input)
     {
         var command = input.GetProperty("command").GetString();
+        try
+        {
+            RunCommand(input, command);
+            return new { version, refreshRate = RefreshRate, notice = MessageBox.TakeNotice(), commands = timer.Drain() };
+        }
+        catch (ActionException error) when (command is "init" or "tick")
+        {
+            // A script can queue timer commands before throwing. Drop them
+            // with this sample so they cannot leak into the next update.
+            timer.Drain();
+            MessageBox.TakeNotice();
+            return new { version, refreshRate = RefreshRate, actionError = error.Message, commands = Array.Empty<TimerCommand>() };
+        }
+    }
+
+    private void RunCommand(JsonElement input, string? command)
+    {
         if (input.GetProperty("timer") is { ValueKind: JsonValueKind.Object } timerState)
             timer.Refresh(timerState);
         if (command == "exit")
@@ -333,6 +369,7 @@ internal sealed class Script
                 process = Process.GetProcessById(input.GetProperty("pid").GetInt32());
                 var modules = input.GetProperty("modules").Deserialize<ProcessModuleWow64Safe[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
                 GameMemory.Current = new GameMemory(protocol, process.Id, input.GetProperty("pointerSize").GetInt32(), modules);
+                ScriptPaths.WinePrefix = input.TryGetProperty("winePrefix", out var prefix) ? prefix.GetString() : null;
                 version = "";
                 Call("init");
             }
@@ -374,7 +411,6 @@ internal sealed class Script
             else
                 throw new InvalidOperationException("Unknown ASL host command");
         }
-        return new { version, refreshRate = RefreshRate, notice = MessageBox.TakeNotice(), commands = timer.Drain() };
     }
 
     private static ExpandoObject Samples(JsonElement source, List<Field> fields, ExpandoObject? previous)
@@ -386,8 +422,13 @@ internal sealed class Script
                 properties.Add(field.Key, field.Value);
         foreach (var field in fields)
         {
-            if (!source.TryGetProperty(field.Name, out var raw) || raw.ValueKind == JsonValueKind.Null)
+            if (!source.TryGetProperty(field.Name, out var raw))
                 continue;
+            if (raw.ValueKind == JsonValueKind.Null)
+            {
+                properties[field.Name] = null;
+                continue;
+            }
             properties[field.Name] = field.Kind switch
             {
                 "bool" => raw.GetBoolean(),
@@ -416,6 +457,7 @@ internal sealed class Script
         process.Dispose();
         process = null;
         GameMemory.Current = null;
+        ScriptPaths.WinePrefix = null;
         current = new ExpandoObject();
         old = new ExpandoObject();
         stateIndex = null;

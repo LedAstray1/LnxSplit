@@ -1,5 +1,15 @@
 using System.Collections.Concurrent;
+using System.Collections;
 using System.Text.Json;
+
+namespace LiveSplit.Options
+{
+    public static class Log
+    {
+        public static void Info(string message) => Console.Error.WriteLine(message);
+        public static void Error(Exception error) => Console.Error.WriteLine(error);
+    }
+}
 
 namespace System.Windows.Forms
 {
@@ -29,9 +39,26 @@ namespace LiveSplit.Model
     public enum TimingMethod { RealTime, GameTime }
 
     public sealed record TimerCommand(string Name, double? Seconds = null, long? Ticks = null,
-        int? Index = null, int? PreviousIndex = null, string? TimingMethod = null);
+        int? Index = null, int? PreviousIndex = null, string? TimingMethod = null, string? Comparison = null);
     public sealed record LayoutComponent(string ComponentName);
-    public sealed record Segment(string Name);
+    public interface ISegment
+    {
+        string Name { get; }
+        Time SplitTime { get; }
+        Time PersonalBestSplitTime { get; }
+        Time BestSegmentTime { get; }
+        Time this[string comparison] { get; }
+    }
+
+    public sealed record Segment(string Name) : ISegment
+    {
+        public Time SplitTime { get; init; }
+        public Time PersonalBestSplitTime { get; init; }
+        public Time BestSegmentTime { get; init; }
+        internal Dictionary<string, Time> Comparisons { get; init; } = new(StringComparer.Ordinal);
+        public Time this[string comparison] => comparison == "Personal Best" ? PersonalBestSplitTime :
+            Comparisons.GetValueOrDefault(comparison);
+    }
     public record struct Time(TimeSpan? RealTime, TimeSpan? GameTime)
     {
         public Time(TimeSpan time, TimingMethod method) : this(null, null) => this[method] = time;
@@ -57,14 +84,30 @@ namespace LiveSplit.Model
         public IReadOnlyList<LayoutComponent> Components { get; } = Array.Empty<LayoutComponent>();
     }
 
-    public sealed class Run
+    public interface IRun : IReadOnlyList<ISegment>
+    {
+        string GameName { get; }
+        string CategoryName { get; }
+        int AttemptCount { get; }
+        TimeSpan Offset { get; set; }
+    }
+
+    public sealed class Run : IRun
     {
         private readonly Action<TimeSpan> changeOffset;
         private TimeSpan offset;
+        private ISegment[] segments = [];
 
         internal Run(Action<TimeSpan> changeOffset) => this.changeOffset = changeOffset;
 
         public int Count { get; private set; }
+        public string GameName { get; private set; } = "";
+        public string CategoryName { get; private set; } = "";
+        public int AttemptCount { get; private set; }
+        public ISegment this[int index] => segments[index];
+        internal ISegment? GetSegment(int index) => (uint)index < (uint)segments.Length ? segments[index] : null;
+        public IEnumerator<ISegment> GetEnumerator() => ((IEnumerable<ISegment>)segments).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
         public TimeSpan Offset
         {
             get => offset;
@@ -77,11 +120,24 @@ namespace LiveSplit.Model
             }
         }
 
-        internal void Refresh(int count, TimeSpan startOffset)
+        internal void Refresh(JsonElement state)
         {
-            Count = count;
-            offset = startOffset;
+            Count = state.GetProperty("count").GetInt32();
+            offset = TimeSpan.FromTicks(state.GetProperty("offsetTicks").GetInt64());
+            GameName = state.TryGetProperty("gameName", out var game) ? game.GetString()! : "";
+            CategoryName = state.TryGetProperty("categoryName", out var category) ? category.GetString()! : "";
+            AttemptCount = state.TryGetProperty("attemptCount", out var attempts) ? attempts.GetInt32() : 0;
+            segments = state.TryGetProperty("segments", out var list) ? list.EnumerateArray().Select(ReadSegment).ToArray() : [];
         }
+
+        private static Segment ReadSegment(JsonElement segment) => new(segment.GetProperty("name").GetString()!)
+        {
+            SplitTime = LiveSplitState.ReadTimePair(segment.GetProperty("splitTime")),
+            PersonalBestSplitTime = LiveSplitState.ReadTimePair(segment.GetProperty("personalBestSplitTime")),
+            BestSegmentTime = LiveSplitState.ReadTimePair(segment.GetProperty("bestSegmentTime")),
+            Comparisons = segment.GetProperty("comparisons").EnumerateObject().ToDictionary(
+                item => item.Name, item => LiveSplitState.ReadTimePair(item.Value), StringComparer.Ordinal),
+        };
     }
 
     public sealed class LiveSplitState
@@ -89,6 +145,7 @@ namespace LiveSplit.Model
         private readonly ConcurrentQueue<TimerCommand> commands = new();
         private int currentSplitIndex = -1;
         private TimingMethod timingMethod;
+        private string comparison = "Personal Best";
         private Segment? activeSplit;
         private int activeSplitIndex = -1;
         private bool gameTimePaused;
@@ -112,7 +169,19 @@ namespace LiveSplit.Model
                 currentSplitIndex = index;
             }
         }
-        public Segment? CurrentSplit => currentSplitIndex == activeSplitIndex ? activeSplit : null;
+        public ISegment? CurrentSplit => Run.GetSegment(currentSplitIndex) ??
+            (currentSplitIndex == activeSplitIndex ? activeSplit : null);
+        public string CurrentComparison
+        {
+            get => comparison;
+            set
+            {
+                if (string.IsNullOrEmpty(value) || comparison == value)
+                    return;
+                comparison = value;
+                commands.Enqueue(new("set_comparison", Comparison: value));
+            }
+        }
         public TimingMethod CurrentTimingMethod
         {
             get => timingMethod;
@@ -169,13 +238,15 @@ namespace LiveSplit.Model
         {
             CurrentPhase = Enum.Parse<TimerPhase>(input.GetProperty("phase").GetString()!);
             currentSplitIndex = input.GetProperty("index").GetInt32();
-            if (input.TryGetProperty("run", out var run))
-                Run.Refresh(run.GetProperty("count").GetInt32(), TimeSpan.FromTicks(run.GetProperty("offsetTicks").GetInt64()));
+            if (input.TryGetProperty("run", out var run) && run.ValueKind == JsonValueKind.Object)
+                Run.Refresh(run);
+            if (input.TryGetProperty("comparison", out var currentComparison))
+                comparison = currentComparison.GetString()!;
             timingMethod = Enum.Parse<TimingMethod>(input.GetProperty("timingMethod").GetString()!);
             activeSplitIndex = currentSplitIndex;
             activeSplit = input.TryGetProperty("currentSplitName", out var segment) && segment.GetString() is { } name
                 ? new Segment(name) : null;
-            CurrentTime = new Time(ReadTime(input, "realTime"), ReadTime(input, "gameTime"));
+            CurrentTime = ReadTimePair(input);
             loadingTimes = ReadTime(input, "loadingTimes") ?? TimeSpan.Zero;
             gameTimeInitialized = input.GetProperty("gameTimeInitialized").GetBoolean();
             gameTimePaused = input.GetProperty("gameTimePaused").GetBoolean();
@@ -183,6 +254,7 @@ namespace LiveSplit.Model
         private static TimeSpan? ReadTime(JsonElement input, string key) =>
             input.GetProperty(key).ValueKind == JsonValueKind.Number
                 ? TimeSpan.FromSeconds(input.GetProperty(key).GetDouble()) : null;
+        internal static Time ReadTimePair(JsonElement input) => new(ReadTime(input, "realTime"), ReadTime(input, "gameTime"));
 
         internal void Notify(string name, TimerPhase previousPhase)
         {
@@ -200,6 +272,20 @@ namespace LiveSplit.Model
                 result.Add(command);
             return result;
         }
+    }
+
+    public sealed class TimerModel
+    {
+        public LiveSplitState? CurrentState { get; set; }
+        public void Start() => CurrentState?.Enqueue("start");
+        public void Split() => CurrentState?.Enqueue("split");
+        public void SkipSplit() => CurrentState?.Enqueue("skip_split");
+        public void UndoSplit() => CurrentState?.Enqueue("undo_split");
+        public void InitializeGameTime() => CurrentState?.InitializeGameTime();
+        public void Reset() => CurrentState?.Enqueue("reset");
+        public void Reset(bool updateSplits) => CurrentState?.Enqueue(updateSplits ? "reset" : "discard_run");
+        public void Pause() => CurrentState?.Enqueue("pause");
+        public void Resume() => CurrentState?.Enqueue("resume");
     }
 }
 

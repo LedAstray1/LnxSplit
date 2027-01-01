@@ -2,10 +2,10 @@ mod host;
 mod process;
 
 use super::{Adapter, AsrTimer, Config, Setting};
-use livesplit_core::{Timer, TimerPhase, TimeSpan, TimingMethod};
+use livesplit_core::{Time, Timer, TimerPhase, TimeSpan, TimingMethod};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::json;
-use std::{collections::BTreeMap, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 pub const MAX_BYTES: usize = 256 * 1024;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -17,6 +17,7 @@ type Sample = BTreeMap<String, Value>;
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum Value {
+    Null,
     Bool(bool),
     Signed(i64),
     Unsigned(u64),
@@ -39,6 +40,18 @@ fn serialize_float<S: Serializer>(value: &f64, serializer: S) -> std::result::Re
     }
 }
 
+fn script_source(data: &[u8]) -> Result<Cow<'_, str>> {
+    let utf16 = data.strip_prefix(&[0xff, 0xfe]).map(|text| (text, u16::from_le_bytes as fn([u8; 2]) -> u16))
+        .or_else(|| data.strip_prefix(&[0xfe, 0xff]).map(|text| (text, u16::from_be_bytes as fn([u8; 2]) -> u16)));
+    if let Some((text, read_unit)) = utf16 {
+        if text.len() % 2 != 0 { return Err("Invalid UTF-16 ASL script.".into()); }
+        let units = text.chunks_exact(2).map(|pair| read_unit([pair[0], pair[1]])).collect::<Vec<_>>();
+        return String::from_utf16(&units).map(Cow::Owned).map_err(|_| "Invalid UTF-16 ASL script.".into());
+    }
+    let data = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
+    std::str::from_utf8(data).map(Cow::Borrowed).map_err(|_| "ASL scripts must be UTF-8 or UTF-16 with a byte order mark.".into())
+}
+
 #[derive(Clone, Copy)]
 enum FieldType { Bool, Signed(usize), Unsigned(usize), Float, Double, Text(usize), Bytes(usize) }
 
@@ -49,8 +62,7 @@ impl FieldType {
             Self::Signed(_) => Value::Signed(0),
             Self::Unsigned(_) => Value::Unsigned(0),
             Self::Float | Self::Double => Value::Float(0.0),
-            Self::Text(_) => Value::Text(String::new()),
-            Self::Bytes(size) => Value::Bytes(vec![0; size]),
+            Self::Text(_) | Self::Bytes(_) => Value::Null,
         }
     }
 }
@@ -105,6 +117,8 @@ struct Loaded {
     settings: Vec<Setting>,
     refresh_rate: f64,
     notice: Option<String>,
+    #[serde(default)]
+    commands: Vec<TimerCommand>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +130,7 @@ struct TimerCommand {
     index: Option<usize>,
     previous_index: Option<usize>,
     timing_method: Option<String>,
+    comparison: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,10 +139,48 @@ struct ActionReply {
     version: String,
     refresh_rate: f64,
     notice: Option<String>,
+    action_error: Option<String>,
     commands: Vec<TimerCommand>,
 }
 
-struct TimerSnapshot {
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SplitTimeSnapshot {
+    real_time: Option<f64>,
+    game_time: Option<f64>,
+}
+
+impl From<Time> for SplitTimeSnapshot {
+    fn from(time: Time) -> Self {
+        Self {
+            real_time: time.real_time.map(|value| value.total_seconds()),
+            game_time: time.game_time.map(|value| value.total_seconds()),
+        }
+    }
+}
+
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentSnapshot {
+    name: String,
+    split_time: SplitTimeSnapshot,
+    personal_best_split_time: SplitTimeSnapshot,
+    best_segment_time: SplitTimeSnapshot,
+    comparisons: BTreeMap<String, SplitTimeSnapshot>,
+}
+
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunSnapshot {
+    count: usize,
+    offset_ticks: i64,
+    game_name: String,
+    category_name: String,
+    attempt_count: u32,
+    segments: Vec<SegmentSnapshot>,
+}
+
+pub(super) struct TimerSnapshot {
     phase: TimerPhase,
     index: usize,
     timing_method: TimingMethod,
@@ -136,16 +189,17 @@ struct TimerSnapshot {
     loading_times: f64,
     game_time_initialized: bool,
     game_time_paused: bool,
-    split_count: usize,
-    offset_ticks: i64,
-    current_split_name: Option<String>,
+    comparison: String,
+    run: RunSnapshot,
 }
 
 impl TimerSnapshot {
-    fn capture(timer: &Timer) -> Self {
+    pub(super) fn capture(timer: &Timer) -> Self {
         let snapshot = timer.snapshot();
         let time = snapshot.current_time();
         let index = timer.current_split_index();
+        let run = timer.run();
+        let names = run.comparisons().filter(|name| *name != "Personal Best").collect::<Vec<_>>();
         Self {
             phase: timer.current_phase(),
             index: index.unwrap_or(0),
@@ -155,10 +209,26 @@ impl TimerSnapshot {
             loading_times: timer.loading_times().total_seconds(),
             game_time_initialized: timer.is_game_time_initialized(),
             game_time_paused: timer.is_game_time_paused(),
-            split_count: timer.run().segments().len(),
-            offset_ticks: (timer.run().offset().total_seconds() * TICKS_PER_SECOND).round() as i64,
-            current_split_name: index.and_then(|index| timer.run().segments().get(index))
-                .map(|segment| segment.name().to_owned()),
+            comparison: timer.current_comparison().to_owned(),
+            run: RunSnapshot {
+                count: run.segments().len(),
+                offset_ticks: (run.offset().total_seconds() * TICKS_PER_SECOND).round() as i64,
+                game_name: run.game_name().to_owned(),
+                category_name: run.category_name().to_owned(),
+                attempt_count: run.attempt_count(),
+                segments: run.segments().iter().map(|segment| SegmentSnapshot {
+                    name: segment.name().to_owned(),
+                    split_time: segment.split_time().into(),
+                    personal_best_split_time: segment.personal_best_split_time().into(),
+                    best_segment_time: segment.best_segment_time().into(),
+                    comparisons: names.iter().map(|&name| (name.to_owned(), SplitTimeSnapshot {
+                        real_time: segment.comparison_timing_method(name, TimingMethod::RealTime)
+                            .map(|value| value.total_seconds()),
+                        game_time: segment.comparison_timing_method(name, TimingMethod::GameTime)
+                            .map(|value| value.total_seconds()),
+                    })).collect(),
+                }).collect(),
+            },
         }
     }
     fn phase_name(&self) -> &'static str {
@@ -170,14 +240,18 @@ impl TimerSnapshot {
         }
     }
     fn wire(&self) -> serde_json::Value {
+        self.wire_since(None)
+    }
+    fn wire_since(&self, previous: Option<&Self>) -> serde_json::Value {
+        let run = previous.is_none_or(|previous| self.run != previous.run).then_some(&self.run);
         json!({
             "phase": self.phase_name(),
             "index": if self.phase == TimerPhase::NotRunning { -1 } else { self.index as i64 },
             "timingMethod": match self.timing_method { TimingMethod::RealTime => "RealTime", TimingMethod::GameTime => "GameTime" },
             "realTime": self.real_time, "gameTime": self.game_time, "loadingTimes": self.loading_times,
             "gameTimeInitialized": self.game_time_initialized, "gameTimePaused": self.game_time_paused,
-            "currentSplitName": self.current_split_name,
-            "run": { "count": self.split_count, "offsetTicks": self.offset_ticks },
+            "comparison": self.comparison,
+            "run": run,
         })
     }
 }
@@ -217,6 +291,7 @@ pub(super) struct Runtime {
     host: host::Host,
     states: Vec<State>,
     settings: Vec<Setting>,
+    startup_commands: Vec<TimerCommand>,
     attached: Option<Attached>,
     last_timer: Option<TimerSnapshot>,
     refresh_rate: f64,
@@ -232,20 +307,22 @@ pub(super) enum Tick {
 }
 
 impl Runtime {
-    pub(super) fn new(data: &[u8], config: &Config) -> Result<Self> {
+    pub(super) fn new(data: &[u8], config: &Config, snapshot: Option<TimerSnapshot>) -> Result<Self> {
         if data.len() > MAX_BYTES { return Err("ASL script exceeds 256 KiB.".into()); }
-        let source = std::str::from_utf8(data).map_err(|_| "ASL scripts must be UTF-8.".to_owned())?;
+        let source = script_source(data)?;
         let mut host = host::Host::new()?;
         let loaded: Loaded = host.request(json!({
             "command": "load", "source": source, "settings": config.values,
+            "timer": snapshot.as_ref().map(TimerSnapshot::wire),
         }), Duration::from_secs(15))?;
-        if loaded.states.is_empty() || loaded.states.len() > 128 || loaded.states.iter().any(|state|
+        if loaded.states.len() > 128 || loaded.states.iter().any(|state|
             state.fields.len() > 256 || state.fields.iter().any(|field| field.offsets.is_empty() || field.offsets.len() > 64)
         ) {
             return Err("ASL state descriptors exceed supported limits.".into());
         }
         Ok(Self {
             host, states: loaded.states, settings: loaded.settings, attached: None, last_timer: None,
+            startup_commands: loaded.commands,
             refresh_rate: loaded.refresh_rate, loading: false, notice: loaded.notice,
         })
     }
@@ -273,11 +350,29 @@ impl Runtime {
     fn apply(&mut self, reply: ActionReply, timer: &mut Adapter) {
         self.refresh_rate = reply.refresh_rate;
         if reply.notice.is_some() { self.notice = reply.notice; }
-        for command in reply.commands {
+        self.apply_commands(reply.commands, timer);
+    }
+
+    fn apply_commands(&mut self, commands: Vec<TimerCommand>, timer: &mut Adapter) {
+        for command in commands {
             match command.name.as_str() {
                 "start" => timer.start(),
                 "split" => timer.split(),
+                "skip_split" => timer.skip_split(),
+                "undo_split" => timer.undo_split(),
                 "reset" => timer.reset(),
+                "discard_run" => timer.with_timer(|timer| { timer.reset(false); }),
+                "pause" => timer.with_timer(|timer| {
+                    if timer.current_phase() == TimerPhase::Running { timer.toggle_pause(); }
+                }),
+                "resume" => timer.with_timer(|timer| {
+                    if timer.current_phase() == TimerPhase::Paused { timer.toggle_pause(); }
+                }),
+                "set_comparison" => {
+                    if let Some(comparison) = command.comparison {
+                        timer.with_timer(|timer| { let _ = timer.set_current_comparison(comparison.as_str()); });
+                    }
+                }
                 "pause_game_time" => self.set_loading(true, timer),
                 "resume_game_time" => self.set_loading(false, timer),
                 "initialize_game_time" => timer.with_timer(|timer| {
@@ -338,6 +433,12 @@ impl Runtime {
     }
 
     pub(super) fn tick(&mut self, timer: &mut Adapter) -> Result<Tick> {
+        if !self.startup_commands.is_empty() {
+            if timer.read_timer(|_| ()).is_none() { return Ok(Tick::Idle); }
+            let commands = std::mem::take(&mut self.startup_commands);
+            self.apply_commands(commands, timer);
+        }
+        if self.states.is_empty() { return Ok(Tick::Updated); }
         let Some(snapshot) = timer.read_timer(TimerSnapshot::capture) else { return Ok(Tick::Idle); };
 
         if self.attached.as_ref().is_some_and(|attached| !attached.process.alive()) {
@@ -353,13 +454,22 @@ impl Runtime {
             let name = &self.states[index].process;
             let default = self.states.iter().position(|state| state.process.eq_ignore_ascii_case(name)
                 && state.version.is_none()).unwrap_or(index);
-            let initial = process.sample(&self.states[default], None).unwrap_or_default();
+            let initial = process.sample(&self.states[default], None).unwrap_or_else(|_| {
+                self.states[default].fields.iter().map(|field|
+                    (field.name.clone(), field.kind.default_value())).collect()
+            });
             let (modules, pointer_size) = process.module_info().unwrap_or_default();
+            let wine_prefix = process.wine_prefix(&modules);
+            let wine_prefix = wine_prefix.as_deref().and_then(std::path::Path::to_str);
             let reply: ActionReply = self.host.exchange(json!({
                 "command": "init", "pid": process.pid(), "timer": snapshot.wire(),
                 "state": default, "old": initial, "current": initial, "modules": modules,
                 "pointerSize": if pointer_size == 4 { 4 } else { 8 },
+                "winePrefix": wine_prefix,
             }), INIT_TIMEOUT, Some(&process))?;
+            if let Some(error) = reply.action_error {
+                return Ok(Tick::Waiting(error));
+            }
             let state = self.states.iter().position(|state| state.process.eq_ignore_ascii_case(name)
                 && state.version.as_deref() == Some(reply.version.as_str())).unwrap_or(default);
             self.apply(reply, timer);
@@ -385,13 +495,16 @@ impl Runtime {
                 Some("onSplit")
             } else { None }
         });
-        let reply = self.host.exchange(json!({
-            "command": "tick", "timer": snapshot.wire(), "state": attached.state, "event": event,
+        let reply: ActionReply = self.host.exchange(json!({
+            "command": "tick", "timer": snapshot.wire_since(previous), "state": attached.state, "event": event,
             "previousPhase": previous.map(TimerSnapshot::phase_name),
             "old": attached.last_sample.as_ref().unwrap_or(&sample), "current": sample,
         }), ACTION_TIMEOUT, Some(&attached.process))?;
         self.last_timer = Some(snapshot);
         attached.last_sample = Some(sample);
+        if let Some(error) = reply.action_error {
+            return Ok(Tick::Waiting(error));
+        }
         self.apply(reply, timer);
         Ok(Tick::Updated)
     }
@@ -407,6 +520,14 @@ mod tests {
         assert!(matches!(value, FieldType::Unsigned(4)));
         assert_eq!(serde_json::to_string(&Value::Unsigned(u64::MAX)).unwrap(), u64::MAX.to_string());
         assert!(serde_json::from_str::<FieldType>("\"string4097\"").is_err());
+    }
+
+    #[test]
+    fn asl_source_accepts_utf8_and_utf16_with_byte_order_marks() {
+        assert_eq!(script_source(&[0xef, 0xbb, 0xbf, b'a']).unwrap(), "a");
+        assert_eq!(script_source(&[0xff, 0xfe, b'a', 0]).unwrap(), "a");
+        assert_eq!(script_source(&[0xfe, 0xff, 0, b'a']).unwrap(), "a");
+        assert!(script_source(&[0xff, 0xfe, 0]).is_err());
     }
 
     #[test]
