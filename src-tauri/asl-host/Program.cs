@@ -166,6 +166,22 @@ public abstract class CompiledAction
     public abstract object? Execute(LiveSplitState timer, dynamic old, dynamic current, dynamic vars, Process? game, AslSettings settings);
 }
 
+internal sealed class ProcessModuleAccess : CSharpSyntaxRewriter
+{
+    public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
+    {
+        if (node.Name.Identifier.ValueText == "MainModule" &&
+            node.Expression is IdentifierNameSyntax process && process.Identifier.ValueText is "game" or "memory")
+        {
+            // Process.MainModule is the Linux loader for some Wine processes.
+            // Scripts ask for the game image identified by the native bridge.
+            var access = node.WithName(SyntaxFactory.IdentifierName(nameof(ProcessMemoryExtensions.MainModuleWow64Safe)));
+            return SyntaxFactory.InvocationExpression(access.WithoutTrivia()).WithTriviaFrom(node);
+        }
+        return base.VisitMemberAccessExpression(node);
+    }
+}
+
 internal sealed class Script
 {
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
@@ -180,6 +196,7 @@ internal sealed class Script
     private Process? process;
     private ExpandoObject current = new();
     private ExpandoObject old = new();
+    private int? stateIndex;
     private string version = "";
     public double RefreshRate { get; private set; } = 60;
     public List<State> States { get; }
@@ -245,8 +262,9 @@ internal sealed class Script
             var bareReturns = root.DescendantNodes().OfType<ReturnStatementSyntax>()
                 .Where(node => node.Expression is null && !node.Ancestors().TakeWhile(parent => parent is not MethodDeclarationSyntax)
                     .Any(parent => parent is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax));
-            return tree.WithRootAndOptions(root.ReplaceNodes(bareReturns,
-                (node, _) => node.WithExpression(SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression))), ParseOptions);
+            root = root.ReplaceNodes(bareReturns,
+                (node, _) => node.WithExpression(SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
+            return tree.WithRootAndOptions(new ProcessModuleAccess().Visit(root)!, ParseOptions);
         });
         var compilation = CSharpCompilation.Create("ASL_" + Guid.NewGuid().ToString("N"), trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
@@ -290,9 +308,12 @@ internal sealed class Script
         }
         else
         {
-            var fields = States[input.GetProperty("state").GetInt32()].Fields;
-            old = Samples(input.GetProperty("old"), fields);
-            current = Samples(input.GetProperty("current"), fields);
+            int index = input.GetProperty("state").GetInt32();
+            var fields = States[index].Fields;
+            var previous = command == "tick" && stateIndex == index ? current : null;
+            old = Samples(input.GetProperty("old"), fields, previous);
+            current = Samples(input.GetProperty("current"), fields, previous);
+            stateIndex = index;
             if (command == "init")
             {
                 process?.Dispose();
@@ -306,12 +327,17 @@ internal sealed class Script
             {
                 if (input.TryGetProperty("event", out var signal) && signal.GetString() is { } name)
                 {
-                    var previous = Enum.Parse<TimerPhase>(input.GetProperty("previousPhase").GetString()!);
-                    timer.Notify(name, previous);
+                    var previousPhase = Enum.Parse<TimerPhase>(input.GetProperty("previousPhase").GetString()!);
+                    timer.Notify(name, previousPhase);
                     Call(name);
                 }
                 if (Call("update") is not false)
                 {
+                    // Values introduced by update have no earlier reading on
+                    // their first tick. Start their history with this sample.
+                    var oldValues = (IDictionary<string, object?>)old;
+                    foreach (var field in (IDictionary<string, object?>)current)
+                        oldValues.TryAdd(field.Key, field.Value);
                     if (timer.CurrentPhase == TimerPhase.NotRunning && Call("start") is true && Settings.StartEnabled)
                         timer.Enqueue("start");
                     else if (timer.CurrentPhase == TimerPhase.Running)
@@ -333,10 +359,13 @@ internal sealed class Script
         return new { version, refreshRate = RefreshRate, notice = MessageBox.TakeNotice(), commands = timer.Drain() };
     }
 
-    private static ExpandoObject Samples(JsonElement source, List<Field> fields)
+    private static ExpandoObject Samples(JsonElement source, List<Field> fields, ExpandoObject? previous)
     {
         var values = new ExpandoObject();
         var properties = (IDictionary<string, object?>)values;
+        if (previous is not null)
+            foreach (var field in (IDictionary<string, object?>)previous)
+                properties.Add(field.Key, field.Value);
         foreach (var field in fields)
         {
             if (!source.TryGetProperty(field.Name, out var raw) || raw.ValueKind == JsonValueKind.Null)
@@ -369,6 +398,7 @@ internal sealed class Script
         GameMemory.Current = null;
         current = new ExpandoObject();
         old = new ExpandoObject();
+        stateIndex = null;
         Call("exit");
     }
 

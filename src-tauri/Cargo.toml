@@ -9,6 +9,7 @@ license = "MIT"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 livesplit-core = "=0.13.0"
 serde = { version = "1", features = ["derive"] }

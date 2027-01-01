@@ -9,10 +9,13 @@ namespace LiveSplit.ComponentUtil;
 
 public sealed record GameModule(string Name, string FileName, [property: JsonPropertyName("baseAddress")] ulong Address, ulong MemorySize)
 {
+    private ModuleVersionInfo? versionInfo;
     public string ModuleName => Name;
     [JsonIgnore]
     public IntPtr BaseAddress => unchecked((IntPtr)(long)Address);
     public int ModuleMemorySize => (int)Math.Min(MemorySize, (ulong)int.MaxValue);
+    [JsonIgnore]
+    public ModuleVersionInfo FileVersionInfo => versionInfo ??= ModuleVersionInfo.Read(FileName);
 }
 
 public enum ReadStringType { AutoDetect, UTF8, UTF16, ASCII }
@@ -44,15 +47,71 @@ internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, 
         for (int cursor = 0; cursor < size; cursor += ChunkSize)
         {
             var count = Math.Min(ChunkSize, size - cursor);
-            protocol.WriteLine(JsonSerializer.Serialize(new { read = new { address = checked(start + (ulong)cursor), size = count } }));
-            using var reply = JsonDocument.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
-            if (!reply.RootElement.TryGetProperty("data", out var bytes) || bytes.GetArrayLength() != count)
+            if (!ReadChunk(checked(start + (ulong)cursor), data.AsSpan(cursor, count)))
                 return null;
-            int i = cursor;
-            foreach (var value in bytes.EnumerateArray())
-                data[i++] = value.GetByte();
         }
         return data;
+    }
+
+    internal ScanMemory ReadScanMemory(IntPtr address, int size)
+    {
+        if (size < 0 || size > 64 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(size), "The scan range must fit within 64 MiB.");
+        byte[] bytes = new byte[size];
+        var regions = new List<(int Start, int End)>();
+        ulong start = unchecked((ulong)address.ToInt64());
+        int pageSize = Environment.SystemPageSize;
+
+        bool ReadRegion(int offset, int count)
+        {
+            if (!ReadChunk(checked(start + (ulong)offset), bytes.AsSpan(offset, count)))
+                return false;
+            int end = offset + count;
+            if (regions.Count > 0 && regions[^1].End == offset)
+                regions[^1] = (regions[^1].Start, end);
+            else
+                regions.Add((offset, end));
+            return true;
+        }
+
+        for (int offset = 0; offset < size; offset += ChunkSize)
+        {
+            int count = Math.Min(ChunkSize, size - offset);
+            if (ReadRegion(offset, count))
+                continue;
+            // A module can include unmapped pages. Exclude those bytes from
+            // matches while keeping the rest of the module eligible.
+            int end = offset + count;
+            for (int page = offset; page < end;)
+            {
+                int remaining = pageSize - (int)(checked(start + (ulong)page) % (ulong)pageSize);
+                int length = Math.Min(remaining, end - page);
+                if (length != count)
+                    ReadRegion(page, length);
+                page += length;
+            }
+        }
+        return new ScanMemory(bytes, regions);
+    }
+
+    private bool ReadChunk(ulong address, Span<byte> destination)
+    {
+        protocol.WriteLine(JsonSerializer.Serialize(new { read = new { address, size = destination.Length, encoding = "base64" } }));
+        using var reply = JsonDocument.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
+        if (!reply.RootElement.TryGetProperty("data", out var bytes))
+            return false;
+        if (bytes.ValueKind == JsonValueKind.String && bytes.TryGetBytesFromBase64(out var decoded)
+            && decoded.Length == destination.Length)
+        {
+            decoded.AsSpan().CopyTo(destination);
+            return true;
+        }
+        if (bytes.ValueKind != JsonValueKind.Array || bytes.GetArrayLength() != destination.Length)
+            return false;
+        int i = 0;
+        foreach (var value in bytes.EnumerateArray())
+            destination[i++] = value.GetByte();
+        return true;
     }
 
     internal bool TryRead<T>(IntPtr address, out T value) where T : struct
@@ -68,6 +127,8 @@ internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, 
 public static class ProcessMemoryExtensions
 {
     public static GameModule[] ModulesWow64Safe(this Process process) => GameMemory.For(process).Modules;
+    public static GameModule? MainModuleWow64Safe(this Process process) =>
+        GameMemory.For(process).Modules.FirstOrDefault();
     public static bool Is64Bit(this Process process) => GameMemory.For(process).PointerSize == 8;
     public static byte[]? ReadBytes(this Process process, IntPtr address, int count) => GameMemory.For(process).Read(address, count);
     public static bool ReadBytes(this Process process, IntPtr address, int count, out byte[]? result) =>

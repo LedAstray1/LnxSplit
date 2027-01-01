@@ -26,18 +26,23 @@ function verifyHost(executable) {
       var flags = new Dictionary<string, bool> { { "ready", true } };
       Func<bool> enabled = () => flags["ready"];
       settings.Add("smoke", enabled());
+      vars.ticks = 0;
     }
     init {
-      var module = modules.Single();
+      var module = game.MainModule;
+      var scanner = new SignatureScanner(game, module.BaseAddress, 5);
+      var signature = new SigScanTarget(1, "AA ?? CC");
       vars.ready = module.ModuleName == "smoke" && module.FileName == "/smoke"
-        && module.BaseAddress.ToInt64() == 0x123456789L && module.ModuleMemorySize == 0x2000;
+        && module.BaseAddress.ToInt64() == 0x123456789L && module.ModuleMemorySize == 0x2000
+        && scanner.Scan(signature) == module.BaseAddress + 3;
     }
     update {
       if (!float.IsNaN(current.wipe) || !float.IsNegativeInfinity(old.wipe)
           || !double.IsPositiveInfinity(current.clock) || old.clock != 12.25)
         throw new InvalidOperationException("Incorrect floating-point state");
+      current.counter = ++vars.ticks;
     }
-    start { return vars.ready; }`;
+    start { return vars.ready && old.counter == 1 && current.counter == 2; }`;
   const state = {
     state: 0, old: { wipe: "-Infinity", clock: 12.25 }, current: { wipe: "NaN", clock: "Infinity" },
     timer: {
@@ -52,6 +57,8 @@ function verifyHost(executable) {
       command: "init", ...state, pid: process.pid, pointerSize: 8,
       modules: [{ name: "smoke", fileName: "/smoke", baseAddress: 0x123456789, memorySize: 0x2000 }],
     },
+    { data: Buffer.from([0, 0, 0xaa, 0x10, 0xcc]).toString("base64") },
+    { command: "tick", ...state },
     { command: "tick", ...state },
     { command: "shutdown" },
   ].map(request => JSON.stringify(request)).join("\n") + "\n";
@@ -67,10 +74,12 @@ function verifyHost(executable) {
       DOTNET_ROOT_ARM64: "/missing-dotnet-runtime",
     },
   });
-  const [loaded, initialized, tick, closed] = response.trim().split("\n").map(line => JSON.parse(line));
+  const [loaded, scan, initialized, firstTick, tick, closed] = response.trim().split("\n").map(line => JSON.parse(line));
   if (loaded?.error || loaded?.states?.[0]?.process !== "smoke" ||
       loaded?.settings?.[0]?.key !== "smoke" || loaded.settings[0].value !== true ||
+      scan?.read?.address !== 0x123456789 || scan.read.size !== 5 ||
       !initialized || initialized.error ||
+      firstTick?.error || firstTick?.commands?.length !== 0 ||
       tick?.error || tick?.commands?.[0]?.name !== "start" ||
       !closed || closed.error) {
     throw new Error(`ASL host smoke test failed: ${response}`);

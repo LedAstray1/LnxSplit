@@ -2822,6 +2822,7 @@ dependencies = [
 name = "lnxsplit"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-channel",
  "gtk",
  "livesplit-auto-splitting",

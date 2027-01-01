@@ -1,4 +1,5 @@
 use super::{process::Process, super::ASL_RESOURCE_DIR};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
@@ -79,6 +80,8 @@ impl Host {
                     process.read_at(address, size as usize).map_err(|_| "Could not read game memory.")
                 })();
                 self.send(match result {
+                    Ok(data) if read.get("encoding").and_then(Value::as_str) == Some("base64") =>
+                        serde_json::json!({"data": STANDARD.encode(data)}),
                     Ok(data) => serde_json::json!({"data": data}),
                     Err(error) => serde_json::json!({"error": error}),
                 })?;

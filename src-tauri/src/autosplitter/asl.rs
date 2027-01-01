@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 pub const MAX_BYTES: usize = 256 * 1024;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(2);
+const INIT_TIMEOUT: Duration = Duration::from_secs(15);
 type Result<T> = std::result::Result<T, String>;
 type Sample = BTreeMap<String, Value>;
 
@@ -294,7 +295,7 @@ impl Runtime {
                 "command": "init", "pid": process.pid(), "timer": snapshot.wire(),
                 "state": default, "old": initial, "current": initial, "modules": modules,
                 "pointerSize": if pointer_size == 4 { 4 } else { 8 },
-            }), ACTION_TIMEOUT, Some(&process))?;
+            }), INIT_TIMEOUT, Some(&process))?;
             let state = self.states.iter().position(|state| state.process.eq_ignore_ascii_case(name)
                 && state.version.as_deref() == Some(reply.version.as_str())).unwrap_or(default);
             self.apply(reply, timer);

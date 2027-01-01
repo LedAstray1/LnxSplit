@@ -108,26 +108,36 @@ impl Process {
     pub(super) fn module_info(&self) -> io::Result<(Vec<Module>, usize)> {
         let mut modules: Vec<_> = modules(&fs::read_to_string(self.dir.join("maps"))?).into_values().collect();
         modules.sort_by_key(|module| (!same_name(&module.name, &self.executable), module.base_address));
-        let main = modules.first().filter(|module| same_name(&module.name, &self.executable));
-        let pointer_size = main.map_or(self.pointer_size, |module| self.pointer_size(module.base_address));
+        let mut pointer_size = self.pointer_size;
+        if let Some(main) = modules.first_mut().filter(|module| same_name(&module.name, &self.executable)) {
+            if let Some((size, image_size)) = self.pe_layout(main.base_address) {
+                pointer_size = size;
+                if image_size > 0 {
+                    main.memory_size = image_size;
+                }
+            }
+        }
         Ok((modules, pointer_size))
     }
 
     // A Wine loader's ELF class may differ from the game's PE pointer width.
-    fn pointer_size(&self, base: u64) -> usize {
+    fn pe_layout(&self, base: u64) -> Option<(usize, u64)> {
         let mut dos = [0; 64];
-        if self.memory.read_exact_at(&mut dos, base).is_ok() && dos.starts_with(b"MZ") {
-            let offset = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
-            let mut pe = [0; 26];
-            if offset < 1024 * 1024 && base.checked_add(offset).is_some_and(|address| self.memory.read_exact_at(&mut pe, address).is_ok()) && pe.starts_with(b"PE\0\0") {
-                match u16::from_le_bytes(pe[24..26].try_into().unwrap()) {
-                    0x10b => return 4,
-                    0x20b => return 8,
-                    _ => {}
-                }
-            }
-        }
-        self.pointer_size
+        self.memory.read_exact_at(&mut dos, base).ok()?;
+        if !dos.starts_with(b"MZ") { return None; }
+        let offset = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+        if offset >= 1024 * 1024 { return None; }
+        let mut pe = [0; 84];
+        self.memory.read_exact_at(&mut pe, base.checked_add(offset)?).ok()?;
+        let optional_size = u16::from_le_bytes(pe[20..22].try_into().unwrap());
+        if !pe.starts_with(b"PE\0\0") || optional_size < 60 { return None; }
+        let pointer_size = match u16::from_le_bytes(pe[24..26].try_into().unwrap()) {
+            0x10b => 4,
+            0x20b => 8,
+            _ => return None,
+        };
+        let image_size = u64::from(u32::from_le_bytes(pe[80..84].try_into().unwrap()));
+        Some((pointer_size, image_size))
     }
 
     pub(super) fn sample(&self, state: &State, previous: Option<&Sample>) -> io::Result<Sample> {
@@ -135,7 +145,8 @@ impl Process {
         let modules = modules(&fs::read_to_string(self.dir.join("maps"))?);
         let main = modules.get(&self.executable).or_else(|| modules.values().find(|module| same_name(&module.name, &self.executable)))
             .map(|module| module.base_address);
-        let pointer_size = main.map_or(self.pointer_size, |base| self.pointer_size(base));
+        let pointer_size = main.and_then(|base| self.pe_layout(base))
+            .map_or(self.pointer_size, |(size, _)| size);
         state.fields.iter().map(|field| {
             let base = field.module.as_ref().filter(|name| !name.is_empty())
                 .map_or(main, |name| modules.get(&basename(name).to_ascii_lowercase()).map(|module| module.base_address))
