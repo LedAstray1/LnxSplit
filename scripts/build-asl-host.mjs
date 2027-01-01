@@ -155,6 +155,65 @@ function verifyHost(executable) {
     throw new Error(`ASL host smoke test failed: ${response}`);
   }
   verifyPaths(executable);
+  verifyGameCube(executable);
+}
+
+function verifyGameCube(executable) {
+  const script = `state("Dolphin") {}
+    startup {
+      var helper = Assembly.Load(File.ReadAllBytes("Components/emu-help-v2")).GetType("GCN");
+      vars.helper = Activator.CreateInstance(helper, args: false);
+    }
+    init {
+      if (game.ProcessName != "Dolphin" ||
+          game.MemoryPages().Single().Type != MemPageType.MEM_PRIVATE ||
+          game.MemoryPages(all: true).Count(page => page.Type == MemPageType.MEM_MAPPED) != 1)
+        throw new Exception("Incorrect emulator process name or memory mappings");
+      vars.helper.Load = (Func<dynamic, bool>)(emu => {
+        emu.Make<ushort>("marker", 0x80000020);
+        return true;
+      });
+    }
+    start {
+      vars.helper.Update();
+      return vars.helper["marker"].Current == 0x1234;
+    }
+    shutdown { vars.helper.Dispose(); }`;
+  const state = {
+    state: 0, old: {}, current: {},
+    timer: {
+      phase: "NotRunning", index: -1, timingMethod: "RealTime", realTime: null,
+      gameTime: null, loadingTimes: 0, gameTimeInitialized: false, gameTimePaused: false,
+    },
+  };
+  const pages = { pages: [
+    { baseAddress: 4096, regionSize: 4096, fileOffset: 0, permissions: "rw-p", path: "[heap]" },
+    { baseAddress: 0x10000000, regionSize: 24 * 1024 * 1024, fileOffset: 0, permissions: "rw-s", path: "/dev/shm/dolphin-emu.42" },
+    { baseAddress: 0x30000000, regionSize: 4096, fileOffset: 0, permissions: "r-xp", path: "/usr/lib/libexample.so" },
+  ] };
+  const requests = [
+    { command: "load", source: script, settings: {} },
+    { command: "init", ...state, pid: process.pid, pointerSize: 8, modules: [
+      { name: "dolphin-emu", fileName: "/usr/bin/dolphin-emu", baseAddress: 4096, memorySize: 4096 },
+    ] },
+    pages,
+    pages,
+    { command: "tick", ...state },
+    pages,
+    { data: Buffer.from([0x12, 0x34]).toString("base64") },
+    { command: "shutdown" },
+  ];
+  const response = run(executable, [], {
+    cwd: dirname(executable), encoding: "utf8", timeout: 30_000,
+    input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
+  });
+  const replies = response.trim().split("\n").map(line => JSON.parse(line));
+  const [, privatePages, allPages, , dolphinPages, read, tick] = replies;
+  if (replies.length !== requests.length || replies.some(reply => reply.error || reply.actionError) ||
+      !privatePages?.memoryPages || !allPages?.memoryPages || !dolphinPages?.memoryPages ||
+      read?.read?.address !== 0x10000020 || read.read.size !== 2 || tick?.commands?.[0]?.name !== "start") {
+    throw new Error(`ASL memory page smoke test failed: ${response}`);
+  }
 }
 
 function verifyPaths(executable) {

@@ -27,12 +27,48 @@ struct PeLayout {
     entry_point: u64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MemoryPage {
+    base_address: u64,
+    region_size: u64,
+    file_offset: u64,
+    permissions: String,
+    path: String,
+}
+
+fn memory_page(line: &str) -> Option<MemoryPage> {
+    let mut fields = line.splitn(6, ' ');
+    let (start, end) = fields.next()?.split_once('-')?;
+    let start = u64::from_str_radix(start, 16).ok()?;
+    let end = u64::from_str_radix(end, 16).ok()?;
+    let permissions = fields.next()?;
+    if permissions.len() != 4 { return None; }
+    let file_offset = u64::from_str_radix(fields.next()?, 16).ok()?;
+    fields.next()?; // device
+    fields.next()?; // inode
+    let path = fields.next().unwrap_or_default().trim_start().trim_end_matches(" (deleted)");
+    Some(MemoryPage {
+        base_address: start, region_size: end.checked_sub(start)?, file_offset,
+        permissions: permissions.to_owned(), path: path.to_owned(),
+    })
+}
+
 fn basename(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(path) }
 
 fn same_name(path: &str, expected: &str) -> bool {
     let name = basename(path).to_ascii_lowercase();
     let expected = expected.to_ascii_lowercase();
     name.trim_end_matches(".exe") == expected.trim_end_matches(".exe")
+}
+
+fn matches_state(path: &str, expected: &str) -> bool {
+    if expected.eq_ignore_ascii_case("Dolphin") {
+        let name = basename(path);
+        return name == "Dolphin" || name.eq_ignore_ascii_case("dolphin.exe") ||
+            name.eq_ignore_ascii_case("dolphin-emu");
+    }
+    same_name(path, expected)
 }
 
 // Honor the Linux process access checks and only open matching game processes
@@ -51,7 +87,7 @@ pub(super) fn find(states: &[State]) -> io::Result<Option<(Process, usize)>> {
             .and_then(|name| std::str::from_utf8(name).ok());
         let exe_name = exe.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str());
         let Some((index, name)) = states.iter().enumerate().find_map(|(index, state)| {
-            [program, exe_name].into_iter().flatten().find(|name| same_name(name, &state.process))
+            [program, exe_name].into_iter().flatten().find(|name| matches_state(name, &state.process))
                 .map(|name| (index, name))
         }) else { continue; };
         let memory = match File::open(dir.join("mem")) {
@@ -111,6 +147,11 @@ impl Process {
         let mut bytes = vec![0; size];
         self.memory.read_exact_at(&mut bytes, address)?;
         Ok(bytes)
+    }
+
+    pub(super) fn memory_pages(&self) -> io::Result<Vec<MemoryPage>> {
+        let maps = fs::read_to_string(self.dir.join("maps"))?;
+        Ok(maps.lines().filter_map(memory_page).collect())
     }
 
     pub(super) fn module_info(&self) -> io::Result<(Vec<Module>, usize)> {
@@ -251,5 +292,17 @@ mod tests {
         assert_eq!(modules["game.exe"].memory_size, 0x3000);
         assert!(same_name("C:\\Games\\GAME.EXE", "game"));
         assert!(!same_name("game-helper.exe", "game"));
+        assert!(matches_state("/usr/bin/dolphin-emu", "Dolphin"));
+        assert!(!matches_state("/usr/bin/dolphin", "Dolphin"));
+    }
+
+    #[test]
+    fn parses_dolphin_shared_memory_maps() {
+        let page = memory_page("7f001000-80801000 rw-s 00000000 00:17 733    /dev/shm/dolphin-emu.42 (deleted)").unwrap();
+        assert_eq!(page.base_address, 0x7f001000);
+        assert_eq!(page.region_size, 24 * 1024 * 1024);
+        assert_eq!(page.file_offset, 0);
+        assert_eq!(page.permissions, "rw-s");
+        assert_eq!(page.path, "/dev/shm/dolphin-emu.42");
     }
 }

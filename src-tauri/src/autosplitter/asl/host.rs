@@ -85,6 +85,12 @@ impl Host {
                     Ok(data) => serde_json::json!({"data": data}),
                     Err(error) => serde_json::json!({"error": error}),
                 })?;
+            } else if value.get("memoryPages").and_then(Value::as_bool) == Some(true) {
+                let reply = match process.map(Process::memory_pages) {
+                    Some(Ok(pages)) => serde_json::json!({ "pages": pages }),
+                    _ => serde_json::json!({ "error": "Could not read game memory mappings." }),
+                };
+                self.send(reply)?;
             } else {
                 if let Some(error) = value.get("error").and_then(Value::as_str) { return Err(error.to_owned()); }
                 return serde_json::from_value(value).map_err(|error| format!("Invalid ASL host response: {error}"));

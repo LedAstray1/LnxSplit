@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -50,7 +51,19 @@ public static class ScriptPaths
         var module = LiveSplit.ComponentUtil.ExtensionMethods.MainModuleWow64Safe(process);
         if (module is null)
             return process.ProcessName;
+        if (module.Name.Equals("dolphin-emu", StringComparison.OrdinalIgnoreCase))
+            return "Dolphin";
         return module.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? module.Name[..^4] : module.Name;
+    }
+
+    public static Assembly LoadDependency(string path)
+    {
+        string resolved = Resolve(path)!;
+        string name = Path.GetFileName(resolved);
+        if ((name.Equals("emu-help-v2", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("emu-help-v2.dll", StringComparison.OrdinalIgnoreCase)) && !File.Exists(resolved))
+            return typeof(GCN).Assembly;
+        return Assembly.Load(File.ReadAllBytes(resolved));
     }
 
     private static bool HasDrive(string path) => path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
@@ -146,6 +159,16 @@ internal sealed class ScriptPathAccess(SemanticModel model) : CSharpSyntaxRewrit
 
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
     {
+        if (model.GetSymbolInfo(node).Symbol is IMethodSymbol { Name: "Load" } load &&
+            TypeName(load.ContainingType) == "System.Reflection.Assembly" &&
+            node.ArgumentList.Arguments.Count == 1 &&
+            node.ArgumentList.Arguments[0].Expression is InvocationExpressionSyntax read &&
+            model.GetSymbolInfo(read).Symbol is IMethodSymbol { Name: "ReadAllBytes" } readBytes &&
+            TypeName(readBytes.ContainingType) == "System.IO.File" &&
+            read.ArgumentList.Arguments.Count == 1)
+            return Wrap(nameof(ScriptPaths.LoadDependency), (ExpressionSyntax)Visit(read.ArgumentList.Arguments[0].Expression)!)
+                .WithTriviaFrom(node);
+
         var visited = (InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
         if (node.Expression is not MemberAccessExpressionSyntax access ||
             visited.Expression is not MemberAccessExpressionSyntax updated ||

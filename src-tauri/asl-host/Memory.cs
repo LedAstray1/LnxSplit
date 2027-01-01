@@ -31,11 +31,23 @@ public enum ReadStringType { AutoDetect, ASCII, UTF8, UTF16 }
 internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, ProcessModuleWow64Safe[] modules)
 {
     private const int ChunkSize = 64 * 1024;
+    private static readonly JsonSerializerOptions ProtocolOptions = new(JsonSerializerDefaults.Web);
     private static readonly ConcurrentDictionary<Type, Func<GameMemory, IntPtr, object?>> Readers = new();
     [ThreadStatic] internal static GameMemory? Current;
     private readonly int processId = pid;
     internal ProcessModuleWow64Safe[] Modules => modules;
     internal int PointerSize => pointerSize;
+    internal static GameMemory ForAttachedGame() =>
+        Current ?? throw new InvalidOperationException("No game process is attached");
+
+    internal HostMemoryPage[] ReadPages()
+    {
+        protocol.WriteLine("{\"memoryPages\":true}");
+        using var reply = JsonDocument.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
+        if (!reply.RootElement.TryGetProperty("pages", out var pages))
+            throw new IOException("Could not read game memory mappings.");
+        return pages.Deserialize<HostMemoryPage[]>(ProtocolOptions)!;
+    }
 
     internal static GameMemory For(Process process)
     {
@@ -159,6 +171,16 @@ internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, 
 
 public static class ExtensionMethods
 {
+    public static IEnumerable<MemoryBasicInformation> MemoryPages(this Process process, bool all = false)
+    {
+        foreach (var page in GameMemory.For(process).ReadPages())
+        {
+            var info = page.Describe();
+            if (info.State == MemPageState.MEM_COMMIT && (all || info.Type == MemPageType.MEM_PRIVATE))
+                yield return info;
+        }
+    }
+
     public static ProcessModuleWow64Safe[] ModulesWow64Safe(this Process process) => GameMemory.For(process).Modules;
     public static ProcessModuleWow64Safe? MainModuleWow64Safe(this Process process) =>
         GameMemory.For(process).Modules.FirstOrDefault();
