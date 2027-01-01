@@ -176,14 +176,17 @@ impl Process {
         }
         let address = base.checked_add_signed(last).ok_or_else(invalid)?;
         let size = match field.kind {
-            FieldType::Bool => 1, FieldType::Signed(size) | FieldType::Unsigned(size) | FieldType::Text(size) => size,
+            FieldType::Bool => 1,
+            FieldType::Signed(size) | FieldType::Unsigned(size) | FieldType::Text(size) | FieldType::Bytes(size) => size,
             FieldType::Float => 4, FieldType::Double => 8,
         };
-        if matches!(field.kind, FieldType::Text(_)) {
-            let mut text = vec![0; size];
-            self.memory.read_exact_at(&mut text, address)?;
-            let end = text.iter().position(|&b| b == 0).unwrap_or(size);
-            return Ok(Value::Text(String::from_utf8_lossy(&text[..end]).into_owned()));
+        if matches!(field.kind, FieldType::Text(_) | FieldType::Bytes(_)) {
+            let data = self.read_at(address, size)?;
+            if matches!(field.kind, FieldType::Bytes(_)) {
+                return Ok(Value::Bytes(data));
+            }
+            let end = data.iter().position(|&b| b == 0).unwrap_or(size);
+            return Ok(Value::Text(String::from_utf8_lossy(&data[..end]).into_owned()));
         }
         let mut bytes = [0; 8];
         self.memory.read_exact_at(&mut bytes[..size], address)?;
@@ -196,7 +199,7 @@ impl Process {
             FieldType::Unsigned(_) => Value::Unsigned(u64::from_le_bytes(bytes)),
             FieldType::Float => Value::Float(f64::from(f32::from_le_bytes(bytes[..4].try_into().unwrap()))),
             FieldType::Double => Value::Float(f64::from_le_bytes(bytes)),
-            FieldType::Text(_) => unreachable!(),
+            FieldType::Text(_) | FieldType::Bytes(_) => unreachable!(),
         })
     }
 }

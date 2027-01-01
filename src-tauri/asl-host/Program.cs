@@ -30,6 +30,10 @@ internal static class Program
                 var input = request.RootElement;
                 switch (input.GetProperty("command").GetString())
                 {
+                    case "check":
+                        Script.Check(input.GetProperty("source").GetString()!);
+                        reply = new { compiled = true };
+                        break;
                     case "load":
                         script = new Script(input.GetProperty("source").GetString()!,
                             input.GetProperty("settings").Deserialize<Dictionary<string, bool>>(options)!, protocol);
@@ -58,7 +62,10 @@ internal static class Program
 
 internal sealed record Field(string Name, string Kind, string? Module, List<long> Offsets);
 internal sealed record State(string Process, string? Version, List<Field> Fields);
-internal sealed record ActionBody(string Name, int Line, string Code);
+internal sealed record ActionBody(string Name, int Line, string Code)
+{
+    internal bool HasCode => SyntaxFactory.ParseTokens(Code).Any(token => !token.IsKind(SyntaxKind.EndOfFileToken));
+}
 
 internal sealed class Envelope(string source)
 {
@@ -175,7 +182,7 @@ internal sealed class ProcessModuleAccess : CSharpSyntaxRewriter
         {
             // Process.MainModule is the Linux loader for some Wine processes.
             // Scripts ask for the game image identified by the native bridge.
-            var access = node.WithName(SyntaxFactory.IdentifierName(nameof(ProcessMemoryExtensions.MainModuleWow64Safe)));
+            var access = node.WithName(SyntaxFactory.IdentifierName(nameof(ExtensionMethods.MainModuleWow64Safe)));
             return SyntaxFactory.InvocationExpression(access.WithoutTrivia()).WithTriviaFrom(node);
         }
         return base.VisitMemberAccessExpression(node);
@@ -185,6 +192,10 @@ internal sealed class ProcessModuleAccess : CSharpSyntaxRewriter
 internal sealed class Script
 {
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
+    private static readonly Lazy<MetadataReference[]> References = new(() =>
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+        .Split(Path.PathSeparator).Append(typeof(CompiledAction).Assembly.Location).Distinct()
+        .Select(path => MetadataReference.CreateFromFile(path)).ToArray());
     private static readonly JsonSerializerOptions FloatOptions = new()
     {
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
@@ -193,6 +204,7 @@ internal sealed class Script
     private readonly ExpandoObject variables = new();
     private readonly LiveSplitState timer = new();
     private readonly TextWriter protocol;
+    private readonly bool usesGameTime;
     private Process? process;
     private ExpandoObject current = new();
     private ExpandoObject old = new();
@@ -208,15 +220,18 @@ internal sealed class Script
         var envelope = new Envelope(source).Parse();
         States = envelope.States;
         Settings = new AslSettings(overrides);
-        Compile(envelope.Actions);
+        var assembly = Assembly.Load(Compile(envelope.Actions));
+        foreach (var body in envelope.Actions)
+            actions.Add(body.Name, (CompiledAction)Activator.CreateInstance(assembly.GetType("Action_" + body.Name)!)!);
+        Settings.ConfigureActions(envelope.Actions);
+        usesGameTime = envelope.Actions.Any(action => action.HasCode && action.Name is ("isLoading" or "gameTime"));
         Call("startup");
     }
 
-    private void Compile(List<ActionBody> bodies)
+    internal static void Check(string source) => Compile(new Envelope(source).Parse().Actions);
+
+    private static byte[] Compile(List<ActionBody> bodies)
     {
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator).Append(typeof(CompiledAction).Assembly.Location).Distinct()
-            .Select(path => MetadataReference.CreateFromFile(path)).ToArray();
         var trees = bodies.Select(body =>
         {
             if (body.Name is not ("startup" or "shutdown" or "init" or "exit" or "update" or "start" or "split" or "reset"
@@ -266,15 +281,13 @@ internal sealed class Script
                 (node, _) => node.WithExpression(SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
             return tree.WithRootAndOptions(new ProcessModuleAccess().Visit(root)!, ParseOptions);
         });
-        var compilation = CSharpCompilation.Create("ASL_" + Guid.NewGuid().ToString("N"), trees, references,
+        var compilation = CSharpCompilation.Create("ASL_" + Guid.NewGuid().ToString("N"), trees, References.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         using var image = new MemoryStream();
         var result = compilation.Emit(image);
         if (!result.Success)
             throw new FormatException(string.Join("\n", result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Take(12)));
-        var assembly = Assembly.Load(image.ToArray());
-        foreach (var body in bodies)
-            actions.Add(body.Name, (CompiledAction)Activator.CreateInstance(assembly.GetType("Action_" + body.Name)!)!);
+        return image.ToArray();
     }
 
     private object? Call(string name)
@@ -318,7 +331,7 @@ internal sealed class Script
             {
                 process?.Dispose();
                 process = Process.GetProcessById(input.GetProperty("pid").GetInt32());
-                var modules = input.GetProperty("modules").Deserialize<GameModule[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+                var modules = input.GetProperty("modules").Deserialize<ProcessModuleWow64Safe[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
                 GameMemory.Current = new GameMemory(protocol, process.Id, input.GetProperty("pointerSize").GetInt32(), modules);
                 version = "";
                 Call("init");
@@ -340,14 +353,19 @@ internal sealed class Script
                         oldValues.TryAdd(field.Key, field.Value);
                     if (timer.CurrentPhase == TimerPhase.NotRunning && Call("start") is true && Settings.StartEnabled)
                         timer.Enqueue("start");
-                    else if (timer.CurrentPhase == TimerPhase.Running)
+                    else if (timer.CurrentPhase is TimerPhase.Running or TimerPhase.Paused)
                     {
+                        if (usesGameTime && !timer.IsGameTimeInitialized)
+                            timer.InitializeGameTime();
                         if (Call("isLoading") is bool loading)
                             timer.IsGameTimePaused = loading;
                         if (Call("gameTime") is TimeSpan time)
                             timer.SetGameTime(time);
-                        if (Call("reset") is true && Settings.ResetEnabled)
-                            timer.Enqueue("reset");
+                        if (Call("reset") is true)
+                        {
+                            if (Settings.ResetEnabled)
+                                timer.Enqueue("reset");
+                        }
                         else if (Call("split") is true && Settings.SplitEnabled)
                             timer.Enqueue("split");
                     }
@@ -383,6 +401,8 @@ internal sealed class Script
                 "ulong" => raw.GetUInt64(),
                 "float" => raw.Deserialize<float>(FloatOptions),
                 "double" => raw.Deserialize<double>(FloatOptions),
+                var kind when kind.StartsWith("byte", StringComparison.Ordinal) =>
+                    raw.EnumerateArray().Select(value => value.GetByte()).ToArray(),
                 _ => raw.GetString(),
             };
         }

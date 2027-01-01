@@ -21,11 +21,13 @@ function run(executable, args, options = {}) {
 }
 
 function verifyHost(executable) {
-  const script = `state("smoke") { float wipe : 0; double clock : 8; }
+  const script = `state("smoke") { float wipe : 0; double clock : 8; byte3 magic : 16; }
     startup {
       var flags = new Dictionary<string, bool> { { "ready", true } };
       Func<bool> enabled = () => flags["ready"];
-      settings.Add("smoke", enabled());
+      settings.Add("group", false);
+      settings.Add("smoke", enabled(), parent: "group");
+      settings.SetToolTip("smoke", "Nested setting");
       vars.ticks = 0;
     }
     init {
@@ -34,21 +36,42 @@ function verifyHost(executable) {
       var signature = new SigScanTarget(1, "AA ?? CC");
       vars.ready = module.ModuleName == "smoke" && module.FileName == "/smoke"
         && module.BaseAddress.ToInt64() == 0x123456789L && module.ModuleMemorySize == 0x2000
-        && scanner.Scan(signature) == module.BaseAddress + 3;
+        && scanner.Scan(signature) == module.BaseAddress + 3
+        && timer.Run.Count == 4 && timer.Run.Offset == TimeSpan.FromSeconds(-1)
+        && settings.ContainsKey("smoke") && !settings["smoke"] && !settings["missing"];
+      var watcher = new MemoryWatcher<byte>(module.BaseAddress + 5) { Name = "byte" };
+      vars.changes = 0;
+      var watchers = new MemoryWatcherList { watcher };
+      watchers.OnWatcherDataChanged += changed => { if (changed == watcher) vars.changes++; };
+      vars.watchers = watchers;
     }
     update {
       if (!float.IsNaN(current.wipe) || !float.IsNegativeInfinity(old.wipe)
-          || !double.IsPositiveInfinity(current.clock) || old.clock != 12.25)
-        throw new InvalidOperationException("Incorrect floating-point state");
+          || !double.IsPositiveInfinity(current.clock) || old.clock != 12.25
+          || !((byte[])current.magic).SequenceEqual(new byte[] { 4, 0, 2 }))
+        throw new InvalidOperationException("Incorrect state value");
       current.counter = ++vars.ticks;
+      ((MemoryWatcherList)vars.watchers).UpdateAll(game);
     }
-    start { return vars.ready && old.counter == 1 && current.counter == 2; }`;
+    start {
+      if (!vars.ready || old.counter != 1 || current.counter != 2 || vars.changes != 1)
+        return false;
+      timer.Run.Offset = TimeSpan.FromSeconds(-51.32);
+      return true;
+    }
+    split {
+      if (timer.CurrentSplit?.Name != "Opening") throw new InvalidOperationException("Incorrect split");
+      timer.CurrentTimingMethod = TimingMethod.GameTime;
+      timer.CurrentSplitIndex += 2;
+      return false;
+    }`;
   const state = {
-    state: 0, old: { wipe: "-Infinity", clock: 12.25 }, current: { wipe: "NaN", clock: "Infinity" },
+    state: 0, old: { wipe: "-Infinity", clock: 12.25 }, current: { wipe: "NaN", clock: "Infinity", magic: [4, 0, 2] },
     timer: {
       phase: "NotRunning", index: -1, timingMethod: "RealTime",
       realTime: null, gameTime: null, loadingTimes: 0,
       gameTimeInitialized: false, gameTimePaused: false,
+      run: { count: 4, offsetTicks: -10_000_000 },
     },
   };
   const requests = [
@@ -59,7 +82,11 @@ function verifyHost(executable) {
     },
     { data: Buffer.from([0, 0, 0xaa, 0x10, 0xcc]).toString("base64") },
     { command: "tick", ...state },
+    { data: Buffer.from([1]).toString("base64") },
     { command: "tick", ...state },
+    { data: Buffer.from([2]).toString("base64") },
+    { command: "tick", ...state, timer: { ...state.timer, phase: "Running", index: 0, currentSplitName: "Opening" } },
+    { data: Buffer.from([2]).toString("base64") },
     { command: "shutdown" },
   ].map(request => JSON.stringify(request)).join("\n") + "\n";
   const response = run(executable, [], {
@@ -74,13 +101,22 @@ function verifyHost(executable) {
       DOTNET_ROOT_ARM64: "/missing-dotnet-runtime",
     },
   });
-  const [loaded, scan, initialized, firstTick, tick, closed] = response.trim().split("\n").map(line => JSON.parse(line));
+  const [loaded, scan, initialized, firstRead, firstTick, secondRead, tick, thirdRead, running, closed] =
+    response.trim().split("\n").map(line => JSON.parse(line));
+  const nestedSetting = loaded?.settings?.find(setting => setting.key === "smoke");
   if (loaded?.error || loaded?.states?.[0]?.process !== "smoke" ||
-      loaded?.settings?.[0]?.key !== "smoke" || loaded.settings[0].value !== true ||
+      nestedSetting?.value !== true || nestedSetting.parent !== "group" || nestedSetting.tooltip !== "Nested setting" ||
+      !loaded.settings.some(setting => setting.key === "asl.start") ||
+      loaded.settings.some(setting => setting.key === "asl.reset") ||
       scan?.read?.address !== 0x123456789 || scan.read.size !== 5 ||
       !initialized || initialized.error ||
+      [firstRead, secondRead, thirdRead].some(read => read?.read?.address !== 0x12345678e || read.read.size !== 1) ||
       firstTick?.error || firstTick?.commands?.length !== 0 ||
-      tick?.error || tick?.commands?.[0]?.name !== "start" ||
+      tick?.error || tick?.commands?.[0]?.name !== "set_run_offset" || tick.commands[0].ticks !== -513_200_000 ||
+      tick.commands[1]?.name !== "start" ||
+      running?.error || running?.commands?.[0]?.name !== "set_timing_method" ||
+      running.commands[0].timingMethod !== "GameTime" || running.commands[1]?.name !== "set_split_index" ||
+      running.commands[1].previousIndex !== 0 || running.commands[1].index !== 2 ||
       !closed || closed.error) {
     throw new Error(`ASL host smoke test failed: ${response}`);
   }

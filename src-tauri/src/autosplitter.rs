@@ -20,7 +20,10 @@ pub struct Config{
     pub enabled:bool,pub values:BTreeMap<String,bool>,
 }
 #[derive(Clone,Debug,Deserialize,PartialEq,Eq)]
-pub struct Setting{pub key:String,pub description:String,pub value:bool}
+pub struct Setting{
+    pub key:String,pub description:String,pub value:bool,
+    pub parent:Option<String>,pub tooltip:Option<String>,
+}
 #[derive(Clone,Default)]
 pub struct Status{pub ready:bool,pub error:Option<String>,pub settings:Vec<Setting>}
 pub fn root()->PathBuf{
@@ -238,6 +241,7 @@ pub fn start(config:Config,engine:Shared)->Result<Arc<Worker>,String>{
                     WidgetKind::Bool{default_value}=>Some(Setting{
                         key:s.key.to_string(),description:s.description.to_string(),
                         value:map.get(&s.key).and_then(SettingValue::to_bool).unwrap_or(*default_value),
+                        parent:None,tooltip:None,
                     }),
                     _=>None,
                 }

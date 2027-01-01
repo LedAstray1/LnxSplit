@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, time::Duration};
 pub const MAX_BYTES: usize = 256 * 1024;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(2);
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const TICKS_PER_SECOND: f64 = 10_000_000.0;
 type Result<T> = std::result::Result<T, String>;
 type Sample = BTreeMap<String, Value>;
 
@@ -21,6 +22,7 @@ enum Value {
     Unsigned(u64),
     Float(#[serde(serialize_with = "serialize_float")] f64),
     Text(String),
+    Bytes(Vec<u8>),
 }
 
 fn serialize_float<S: Serializer>(value: &f64, serializer: S) -> std::result::Result<S::Ok, S::Error> {
@@ -38,7 +40,7 @@ fn serialize_float<S: Serializer>(value: &f64, serializer: S) -> std::result::Re
 }
 
 #[derive(Clone, Copy)]
-enum FieldType { Bool, Signed(usize), Unsigned(usize), Float, Double, Text(usize) }
+enum FieldType { Bool, Signed(usize), Unsigned(usize), Float, Double, Text(usize), Bytes(usize) }
 
 impl FieldType {
     fn default_value(self) -> Value {
@@ -48,6 +50,7 @@ impl FieldType {
             Self::Unsigned(_) => Value::Unsigned(0),
             Self::Float | Self::Double => Value::Float(0.0),
             Self::Text(_) => Value::Text(String::new()),
+            Self::Bytes(size) => Value::Bytes(vec![0; size]),
         }
     }
 }
@@ -68,10 +71,13 @@ impl<'de> Deserialize<'de> for FieldType {
             "float" => Self::Float,
             "double" => Self::Double,
             _ => {
-                let size = name.strip_prefix("string").and_then(|size| size.parse().ok())
+                let (suffix, constructor) = name.strip_prefix("string").map(|size| (size, Self::Text as fn(usize) -> Self))
+                    .or_else(|| name.strip_prefix("byte").map(|size| (size, Self::Bytes as fn(usize) -> Self)))
+                    .ok_or_else(|| serde::de::Error::custom(format!("Unsupported ASL field type: {name}.")))?;
+                let size = suffix.parse().ok()
                     .filter(|size| (1..=4096).contains(size))
                     .ok_or_else(|| serde::de::Error::custom(format!("Unsupported ASL field type: {name}.")))?;
-                Self::Text(size)
+                constructor(size)
             }
         })
     }
@@ -102,9 +108,14 @@ struct Loaded {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TimerCommand {
     name: String,
     seconds: Option<f64>,
+    ticks: Option<i64>,
+    index: Option<usize>,
+    previous_index: Option<usize>,
+    timing_method: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,7 +127,6 @@ struct ActionReply {
     commands: Vec<TimerCommand>,
 }
 
-#[derive(Clone, Copy)]
 struct TimerSnapshot {
     phase: TimerPhase,
     index: usize,
@@ -126,24 +136,32 @@ struct TimerSnapshot {
     loading_times: f64,
     game_time_initialized: bool,
     game_time_paused: bool,
+    split_count: usize,
+    offset_ticks: i64,
+    current_split_name: Option<String>,
 }
 
 impl TimerSnapshot {
     fn capture(timer: &Timer) -> Self {
         let snapshot = timer.snapshot();
         let time = snapshot.current_time();
+        let index = timer.current_split_index();
         Self {
             phase: timer.current_phase(),
-            index: timer.current_split_index().unwrap_or(0),
+            index: index.unwrap_or(0),
             timing_method: timer.current_timing_method(),
             real_time: time.real_time.map(|value| value.total_seconds()),
             game_time: time.game_time.map(|value| value.total_seconds()),
             loading_times: timer.loading_times().total_seconds(),
             game_time_initialized: timer.is_game_time_initialized(),
             game_time_paused: timer.is_game_time_paused(),
+            split_count: timer.run().segments().len(),
+            offset_ticks: (timer.run().offset().total_seconds() * TICKS_PER_SECOND).round() as i64,
+            current_split_name: index.and_then(|index| timer.run().segments().get(index))
+                .map(|segment| segment.name().to_owned()),
         }
     }
-    fn phase_name(self) -> &'static str {
+    fn phase_name(&self) -> &'static str {
         match self.phase {
             TimerPhase::NotRunning => "NotRunning",
             TimerPhase::Running => "Running",
@@ -151,13 +169,15 @@ impl TimerSnapshot {
             TimerPhase::Ended => "Ended",
         }
     }
-    fn wire(self) -> serde_json::Value {
+    fn wire(&self) -> serde_json::Value {
         json!({
             "phase": self.phase_name(),
             "index": if self.phase == TimerPhase::NotRunning { -1 } else { self.index as i64 },
             "timingMethod": match self.timing_method { TimingMethod::RealTime => "RealTime", TimingMethod::GameTime => "GameTime" },
             "realTime": self.real_time, "gameTime": self.game_time, "loadingTimes": self.loading_times,
             "gameTimeInitialized": self.game_time_initialized, "gameTimePaused": self.game_time_paused,
+            "currentSplitName": self.current_split_name,
+            "run": { "count": self.split_count, "offsetTicks": self.offset_ticks },
         })
     }
 }
@@ -166,6 +186,31 @@ struct Attached {
     process: process::Process,
     state: usize,
     last_sample: Option<Sample>,
+}
+
+fn set_run_offset(timer: &mut Timer, ticks: i64) {
+    if timer.current_phase() != TimerPhase::NotRunning { return; }
+    let seconds = ticks as f64 / TICKS_PER_SECOND;
+    if seconds.abs() > 315_576_000.0 { return; }
+    let offset = TimeSpan::from_seconds(seconds);
+    if timer.run().offset() == offset { return; }
+    if let Ok(mut editor) = livesplit_core::RunEditor::new(timer.run().clone()) {
+        editor.set_offset(offset);
+        let _ = timer.set_run(editor.close());
+    }
+}
+
+fn set_split_index(timer: &mut Timer, expected: usize, requested: usize) {
+    if !matches!(timer.current_phase(), TimerPhase::Running | TimerPhase::Paused)
+        || timer.current_split_index() != Some(expected)
+        || requested >= timer.run().segments().len() {
+        return;
+    }
+    if requested >= expected {
+        for _ in expected..requested { timer.skip_split(); }
+    } else {
+        for _ in requested..expected { timer.undo_split(); }
+    }
 }
 
 pub(super) struct Runtime {
@@ -239,6 +284,24 @@ impl Runtime {
                     if !timer.is_game_time_initialized() { timer.initialize_game_time(); }
                 }),
                 "deinitialize_game_time" => timer.with_timer(|timer| timer.deinitialize_game_time()),
+                "set_run_offset" => {
+                    if let Some(ticks) = command.ticks {
+                        timer.with_timer(|timer| set_run_offset(timer, ticks));
+                    }
+                }
+                "set_split_index" => {
+                    if let (Some(expected), Some(index)) = (command.previous_index, command.index) {
+                        timer.with_timer(|timer| set_split_index(timer, expected, index));
+                    }
+                }
+                "set_timing_method" => {
+                    let method = match command.timing_method.as_deref() {
+                        Some("RealTime") => TimingMethod::RealTime,
+                        Some("GameTime") => TimingMethod::GameTime,
+                        _ => continue,
+                    };
+                    timer.with_timer(|timer| timer.set_current_timing_method(method));
+                }
                 "set_game_time" | "set_loading_times" => if let Some(seconds) = command.seconds
                     .filter(|value| value.is_finite() && value.abs() <= 315_576_000.0) {
                     timer.with_timer(|timer| {
@@ -256,7 +319,7 @@ impl Runtime {
         }
     }
 
-    fn detach(&mut self, snapshot: Option<TimerSnapshot>, timer: &mut Adapter) -> Result<()> {
+    fn detach(&mut self, snapshot: Option<&TimerSnapshot>, timer: &mut Adapter) -> Result<()> {
         if self.attached.take().is_some() {
             if self.loading { self.set_loading(false, timer); }
             let reply = self.host.request(json!({
@@ -268,7 +331,8 @@ impl Runtime {
     }
 
     pub(super) fn shutdown(&mut self, timer: &mut Adapter) -> Result<()> {
-        let detached = self.detach(self.last_timer, timer);
+        let snapshot = self.last_timer.take();
+        let detached = self.detach(snapshot.as_ref(), timer);
         let stopped = self.host.request::<serde_json::Value>(json!({"command":"shutdown"}), ACTION_TIMEOUT);
         detached.and(stopped.map(|_| ()))
     }
@@ -277,7 +341,7 @@ impl Runtime {
         let Some(snapshot) = timer.read_timer(TimerSnapshot::capture) else { return Ok(Tick::Idle); };
 
         if self.attached.as_ref().is_some_and(|attached| !attached.process.alive()) {
-            self.detach(Some(snapshot), timer)?;
+            self.detach(Some(&snapshot), timer)?;
             self.last_timer = None;
         }
         if self.attached.is_none() {
@@ -310,7 +374,7 @@ impl Runtime {
             }
         };
 
-        let previous = self.last_timer.replace(snapshot);
+        let previous = self.last_timer.as_ref();
         let event = previous.and_then(|previous| {
             if previous.phase == TimerPhase::NotRunning && snapshot.phase == TimerPhase::Running {
                 Some("onStart")
@@ -326,6 +390,7 @@ impl Runtime {
             "previousPhase": previous.map(TimerSnapshot::phase_name),
             "old": attached.last_sample.as_ref().unwrap_or(&sample), "current": sample,
         }), ACTION_TIMEOUT, Some(&attached.process))?;
+        self.last_timer = Some(snapshot);
         attached.last_sample = Some(sample);
         self.apply(reply, timer);
         Ok(Tick::Updated)
@@ -355,5 +420,29 @@ mod tests {
         assert_eq!(json!({"current": sample}), json!({"current": {
             "wipe": "NaN", "positive": "Infinity", "negative": "-Infinity", "finite": 12.25,
         }}));
+    }
+
+    #[test]
+    fn run_offset_applies_before_start_and_split_navigation_stays_in_bounds() {
+        let mut run = livesplit_core::Run::new();
+        for name in ["One", "Two", "Three", "Finish"] {
+            run.push_segment(livesplit_core::Segment::new(name));
+        }
+        let mut timer = Timer::new(run).unwrap();
+        set_run_offset(&mut timer, -513_200_000);
+        assert_eq!(TimerSnapshot::capture(&timer).offset_ticks, -513_200_000);
+        assert!(timer.run().has_been_modified());
+        timer.start();
+        set_run_offset(&mut timer, 0);
+        assert_eq!(TimerSnapshot::capture(&timer).offset_ticks, -513_200_000);
+
+        set_split_index(&mut timer, 0, 2);
+        assert_eq!(timer.current_split_index(), Some(2));
+        assert!(timer.run().segments()[0].split_time().real_time.is_none());
+        set_split_index(&mut timer, 0, 1);
+        set_split_index(&mut timer, 2, 4);
+        assert_eq!(timer.current_split_index(), Some(2));
+        set_split_index(&mut timer, 2, 1);
+        assert_eq!(timer.current_split_index(), Some(1));
     }
 }

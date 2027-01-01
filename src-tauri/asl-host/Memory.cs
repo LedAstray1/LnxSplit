@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 
 namespace LiveSplit.ComponentUtil;
 
-public sealed record GameModule(string Name, string FileName, [property: JsonPropertyName("baseAddress")] ulong Address, ulong MemorySize)
+public sealed record ProcessModuleWow64Safe(string Name, string FileName, [property: JsonPropertyName("baseAddress")] ulong Address, ulong MemorySize)
 {
     private ModuleVersionInfo? versionInfo;
     public string ModuleName => Name;
@@ -16,18 +16,19 @@ public sealed record GameModule(string Name, string FileName, [property: JsonPro
     public int ModuleMemorySize => (int)Math.Min(MemorySize, (ulong)int.MaxValue);
     [JsonIgnore]
     public ModuleVersionInfo FileVersionInfo => versionInfo ??= ModuleVersionInfo.Read(FileName);
+    public override string ToString() => ModuleName;
 }
 
 public enum ReadStringType { AutoDetect, UTF8, UTF16, ASCII }
 
 // Use the read-only handle opened by LnxSplit for this game. The worker never
 // receives the application's Linux memory-reading capability.
-internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, GameModule[] modules)
+internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, ProcessModuleWow64Safe[] modules)
 {
     private const int ChunkSize = 64 * 1024;
     [ThreadStatic] internal static GameMemory? Current;
     private readonly int processId = pid;
-    internal GameModule[] Modules => modules;
+    internal ProcessModuleWow64Safe[] Modules => modules;
     internal int PointerSize => pointerSize;
 
     internal static GameMemory For(Process process)
@@ -124,10 +125,10 @@ internal sealed class GameMemory(TextWriter protocol, int pid, int pointerSize, 
     }
 }
 
-public static class ProcessMemoryExtensions
+public static class ExtensionMethods
 {
-    public static GameModule[] ModulesWow64Safe(this Process process) => GameMemory.For(process).Modules;
-    public static GameModule? MainModuleWow64Safe(this Process process) =>
+    public static ProcessModuleWow64Safe[] ModulesWow64Safe(this Process process) => GameMemory.For(process).Modules;
+    public static ProcessModuleWow64Safe? MainModuleWow64Safe(this Process process) =>
         GameMemory.For(process).Modules.FirstOrDefault();
     public static bool Is64Bit(this Process process) => GameMemory.For(process).PointerSize == 8;
     public static byte[]? ReadBytes(this Process process, IntPtr address, int count) => GameMemory.For(process).Read(address, count);
@@ -141,6 +142,9 @@ public static class ProcessMemoryExtensions
     public static bool ReadPointer(this Process process, IntPtr address, out IntPtr pointer) =>
         TryReadPointer(process, address, process.Is64Bit(), out pointer);
 
+    public static IntPtr ReadPointer(this Process process, IntPtr address, IntPtr default_ = default) =>
+        process.ReadPointer(address, out IntPtr pointer) ? pointer : default_;
+
     internal static bool TryReadPointer(Process process, IntPtr address, bool wide, out IntPtr pointer)
     {
         byte[]? bytes = process.ReadBytes(address, wide ? 8 : 4);
@@ -151,6 +155,12 @@ public static class ProcessMemoryExtensions
 
     public static string? ReadString(this Process process, IntPtr address, int count, string? default_ = null) =>
         process.ReadString(address, ReadStringType.AutoDetect, count, default_);
+
+    public static bool ReadString(this Process process, IntPtr address, int count, out string? value) =>
+        (value = process.ReadString(address, count)) is not null;
+
+    public static bool ReadString(this Process process, IntPtr address, ReadStringType type, int count, out string? value) =>
+        (value = process.ReadString(address, type, count)) is not null;
 
     public static string? ReadString(this Process process, IntPtr address, ReadStringType type, int count, string? default_ = null)
     {
@@ -207,7 +217,7 @@ public sealed class DeepPointer
         bool wide = type == DerefType.Bit64 || (type == DerefType.Auto && process.Is64Bit());
         foreach (int offset in offsets)
         {
-            if (!ProcessMemoryExtensions.TryReadPointer(process, address, wide, out var pointer) || pointer == IntPtr.Zero)
+            if (!ExtensionMethods.TryReadPointer(process, address, wide, out var pointer) || pointer == IntPtr.Zero)
                 return false;
             address = pointer + offset;
         }
@@ -226,6 +236,18 @@ public sealed class DeepPointer
     public byte[]? DerefBytes(Process process, int count) =>
         DerefOffsets(process, out var address) ? process.ReadBytes(address, count) : null;
 
+    public bool DerefBytes(Process process, int count, out byte[]? value) =>
+        (value = DerefBytes(process, count)) is not null;
+
     public string? DerefString(Process process, int count, string? default_ = null) =>
-        DerefOffsets(process, out var address) ? process.ReadString(address, count, default_) : default_;
+        DerefString(process, ReadStringType.AutoDetect, count, default_);
+
+    public string? DerefString(Process process, ReadStringType type, int count, string? default_ = null) =>
+        DerefOffsets(process, out var address) ? process.ReadString(address, type, count, default_) : default_;
+
+    public bool DerefString(Process process, int count, out string? value) =>
+        (value = DerefString(process, count)) is not null;
+
+    public bool DerefString(Process process, ReadStringType type, int count, out string? value) =>
+        (value = DerefString(process, type, count)) is not null;
 }

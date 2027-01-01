@@ -136,14 +136,36 @@ impl Panel{
         let scroll=gtk::ScrolledWindow::new(None::<&gtk::Adjustment>,None::<&gtk::Adjustment>);scroll.set_policy(gtk::PolicyType::Automatic,gtk::PolicyType::Automatic);
         scroll.set_vexpand(true);scroll.add(&content);d.content_area().pack_start(&scroll,true,true,0);
         let mut checks=Vec::new();
+        let mut rows=std::collections::BTreeMap::new();
+        let mut groups=Vec::new();
         if snapshot.settings.is_empty(){
             let label=gtk::Label::new(Some("This auto splitter has not registered any settings yet. If it registers settings after attaching to the game, start the game and reopen Settings."));
             label.set_line_wrap(true);label.set_xalign(0.0);content.pack_start(&label,false,false,0);
         }
         for setting in &snapshot.settings{
             let check=gtk::CheckButton::with_label(if setting.description.is_empty(){&setting.key}else{&setting.description});
-            check.set_active(setting.value);check.set_tooltip_text(Some(&setting.key));content.pack_start(&check,false,false,0);
+            check.set_active(setting.value);
+            check.set_tooltip_text(Some(setting.tooltip.as_deref().unwrap_or(&setting.key)));
+            let parent=setting.parent.as_ref().and_then(|key|rows.get(key)).copied();
+            let depth=parent.map_or(0,|(_,depth)|depth+1);
+            check.set_margin_start(depth*16);
+            groups.push((check.downgrade(),parent.map(|(index,_)|index)));
+            rows.insert(setting.key.clone(),(groups.len()-1,depth));
+            content.pack_start(&check,false,false,0);
             checks.push((setting.key.clone(),setting.value,check));
+        }
+        let groups=Rc::new(groups);
+        let sync_groups=|groups:&[(glib::WeakRef<gtk::CheckButton>,Option<usize>)]|{
+            for (child,parent) in groups{
+                if let (Some(child),Some(parent))=(child.upgrade(),parent.and_then(|index|groups[index].0.upgrade())){
+                    child.set_sensitive(parent.is_sensitive()&&parent.is_active());
+                }
+            }
+        };
+        sync_groups(&groups);
+        for (_,_,check) in &checks{
+            let groups=groups.clone();
+            check.connect_toggled(move |_|sync_groups(&groups));
         }
         d.show_all();let response=d.run();
         let mut config=worker.config.clone();let mut changed=false;
