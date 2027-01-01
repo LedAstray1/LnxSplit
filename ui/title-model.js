@@ -31,27 +31,121 @@ export function titleFont(c,layout={},systemFamily="system-ui"){
  return c.overrideFont?fontProperties(c.font):layoutFont(layout,"text",systemFamily);
 }
 export const categoryMask=c=>(c.showRegion?1:0)|(c.showPlatform?2:0)|(c.showVariables?4:0);
-// Browser preview approximates core's extended category formatting; the native
-// application supplies all eight combinations from livesplit-core itself.
+// Format the category in the browser or when the saved variables have been
+// filtered. The native view supplies its own labels for region and platform.
 export function previewExtendedCategory(category,metadata={},mask=0){
  const parts=[];
- if(mask&4)for(const value of Object.values(metadata.variables??{}))if(value)parts.push(value);
+ if(mask&4)for(const [name,value] of Object.entries(metadata.variables??{})){
+  if(!value)continue;
+  const label=name.replace(/\?+$/,"");
+  parts.push(/^yes$/i.test(value)?label:/^no$/i.test(value)?"No "+label:value);
+ }
  if(mask&1&&metadata.region)parts.push(metadata.region);
- if(mask&2&&metadata.platform)parts.push(metadata.platform+(metadata.usesEmulator?" Emulator":""));
- return parts.length?category+(category?" ":"")+"("+parts.join(", ")+")":category;
+ if(mask&2&&(metadata.platform||metadata.usesEmulator))parts.push([metadata.platform,metadata.usesEmulator?"Emulator":""].filter(Boolean).join(" "));
+ if(!parts.length)return category;
+ const group=/\(([^()]*)\)/.exec(category);
+ if(group)return category.slice(0,group.index)+"("+[group[1],...parts].filter(Boolean).join(", ")+")"+category.slice(group.index+group[0].length);
+ return category+(category?" ":"")+"("+parts.join(", ")+")";
 }
-export function titleComponent(view,c){
+function scopedVariables(selections,scope){
+ const norm=value=>String(value??"").trim().toLowerCase();
+ if(!Array.isArray(scope?.variables))return {};
+ return Object.fromEntries(Object.entries(selections??{}).flatMap(([name,selected])=>{
+  if(!norm(selected))return [];
+  const variable=scope.variables.find(variable=>typeof variable?.name==="string"&&
+   (variable.category==null||variable.category===scope.categoryId)&&
+   ["global","full-game",undefined].includes(variable.scope?.type)&&
+   (norm(variable.name)===norm(name)||norm(variable.id)===norm(name)));
+  const option=Object.entries(variable?.values?.values??{}).find(([id,value])=>
+   norm(id)===norm(selected)||norm(value?.label)===norm(selected))?.[1];
+  return typeof option?.label==="string"?[[variable.name,option.label]]:[];
+ }));
+}
+function titleNames(view,c,scope){
  const game=c.showGame?(view?.game||"Untitled run"):"";
- const category=c.showCategory?(view?.extendedCategories?.[categoryMask(c)]??previewExtendedCategory(view?.category??"",view?.metadata,categoryMask(c))):"";
+ const mask=categoryMask(c);
+ const variables=mask&4?scopedVariables(view?.metadata?.variables,scope):{};
+ const category=c.showCategory?(Object.keys(variables).length?
+  previewExtendedCategory(view?.category??"",{...view?.metadata,variables},mask):
+  view?.extendedCategories?.[mask&3]??previewExtendedCategory(view?.category??"",view?.metadata,mask&3)):"";
+ return {game,category};
+}
+const combineTitle=(game,category)=>[game,category].filter(Boolean).join(" – ");
+export function titleComponent(view,c,scope){
+ const {game,category}=titleNames(view,c,scope);
  const icon=c.showIcon&&(view?.gameIconId!=null||!!view?.gameIcon);
- const first=c.singleLine?[game,category].filter(Boolean).join(" – "):game||category;
+ const first=c.singleLine?combineTitle(game,category):game||category;
  const second=!c.singleLine&&game&&category?category:"";
  const finished=String(view?.finishedRuns??0),attempts=String(view?.attempts??0);
  const counts=c.showFinished?(c.showAttempts?finished+"/"+attempts:finished):c.showAttempts?attempts:"";
  return {first,second,counts,icon,alignment:c.alignment==="automatic"?(icon?"left":"center"):c.alignment};
 }
-export function titleHeight(c,layout,view){
- const {first,second,icon}=titleComponent(view,c),size=titleFont(c,layout).size;
+
+const longestFirst=names=>[...new Set(names)].sort((a,b)=>b.length-a.length);
+function gameNames(name){
+ const full=name.trim(),alternatives=[full];
+ const open=full.lastIndexOf("("),close=full.indexOf(")",open+1);
+ if(open>=0&&close>=0){
+  alternatives.push(...gameNames([full.slice(0,open).trim(),full.slice(close+1).trim()].filter(Boolean).join(" ")));
+  return longestFirst(alternatives);
+ }
+ const separator=[": "," - "," | "].find(token=>full.includes(token));
+ if(separator){
+  const split=full.indexOf(separator),series=full.slice(0,split).trim();
+  const prefixes=gameNames(series),subtitles=gameNames(full.slice(split+separator.length));
+  const numbered=/(?:\p{Nd}|(?:^| )[IVX]+)$/u.test(series);
+  if(separator!==" | "){
+   if(numbered)alternatives.push(...prefixes);
+   alternatives.push(...subtitles);
+  }
+  for(const subtitle of subtitles)for(const prefix of prefixes){
+   if(separator===" | "||numbered||prefixes.length===1||prefix!==series)alternatives.push(prefix+separator+subtitle);
+  }
+  return longestFirst(alternatives);
+ }
+ if(/ and /i.test(full))return longestFirst([full,...gameNames(full.replace(/ and /i," & "))]);
+ if(/^(the|a) /i.test(full))alternatives.push(full.replace(/^(the|a) /i,""));
+ if(full.includes(" ")){
+  let initials="";
+  for(const word of full.replaceAll("&","a").split(/[ -]+/).filter(Boolean)){
+   if(/^\p{Nd}/u.test(word))initials+=word;
+   else if(word.length<=4&&/^[\p{Lu}\p{Nd}]+$/u.test(word))initials+=" "+word;
+   else initials+=String.fromCodePoint(word.codePointAt(0));
+  }
+  alternatives.push(initials.trim());
+ }
+ return longestFirst(alternatives);
+}
+function categoryNames(category){
+ const open=category.indexOf("("),close=category.indexOf(")",open+1);
+ if(open<0||close<0)return [category];
+ const base=category.slice(0,open).trim(),suffix=category.slice(close+1).trim();
+ const details=category.slice(open+1,close).split(",");
+ const names=[category];
+ while(details.length>1){
+  details.pop();
+  names.push([base,"("+details.join(",")+")",suffix].filter(Boolean).join(" "));
+ }
+ names.push([base,suffix].filter(Boolean).join(" "));
+ return longestFirst(names);
+}
+
+// Like LiveSplit, keep the full text first. In single-line mode, shortened
+// categories are paired with the shortest game name.
+export function titleNameVariants(view,c,scope){
+ const {game,category}=titleNames(view,c,scope);
+ const games=game?gameNames(game):[],categories=category?categoryNames(category):[];
+ if(!game||!category)return [game?[...new Set([game,...games])]:categories,[]];
+ if(!c.singleLine)return [[...new Set([game,...games])],categories];
+ const shortestGame=games.at(-1);
+ const candidates=[...games.map(name=>combineTitle(name,category)),...categories.map(name=>combineTitle(shortestGame,name))];
+ return [[...new Set([combineTitle(game,category),...longestFirst(candidates)])],[]];
+}
+export function fitTitleText(variants,fits){
+ return variants.find(fits)??variants.at(-1)??"";
+}
+export function titleHeight(c,layout,view,scope){
+ const {first,second,icon}=titleComponent(view,c,scope),size=titleFont(c,layout).size;
  const lines=(first?1:0)+(second?1:0);
  return Math.max(28,Math.ceil(Math.max(lines*size*LAYOUT_TEXT_LINE_HEIGHT+(lines>1?2:0),size,icon?36:0)+10));
 }

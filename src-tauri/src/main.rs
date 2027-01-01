@@ -182,6 +182,7 @@ fn view(engine: &Engine) -> View {
         metadata: serde_json::json!({
             "region":run.metadata().region_name(),
             "platform":run.metadata().platform_name(),
+            "usesEmulator":run.metadata().uses_emulator(),
             "variables":run.metadata().speedrun_com_variables().map(|(name,value)|(name.to_string(),value.to_string())).collect::<std::collections::BTreeMap<String,String>>(),
         }),
         attempts: run.attempt_count(),

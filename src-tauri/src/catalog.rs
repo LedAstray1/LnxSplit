@@ -21,6 +21,11 @@ pub struct RunVariable {
     pub category:Option<String>,
     pub values:Vec<VariableValue>,
 }
+impl RunVariable {
+    pub fn applies_to(&self,category:Option<&str>)->bool{
+        self.category.as_deref().is_none_or(|id|Some(id)==category)
+    }
+}
 
 pub struct VariableValue { pub label:String,pub rules:String }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -121,7 +126,7 @@ pub fn game_details(game_id:&str)->Result<GameDetails,String>{
     let game=value.get("data").filter(|game|game.is_object()).ok_or("Unexpected game details.")?;
     let names=|key:&str|embedded(game,key).filter_map(|item|item["name"].as_str().map(str::to_owned)).collect();
     let variables=embedded(game,"variables").filter_map(|item|{
-        if matches!(item["scope"]["type"].as_str(),Some("single-level"|"all-levels")){return None;}
+        if !matches!(item["scope"]["type"].as_str(),None|Some("global"|"full-game")){return None;}
         let name=item["name"].as_str()?.to_owned();
         let mut values:Vec<_>=item["values"]["values"].as_object()?.values().filter_map(|value|{
             Some(VariableValue{label:value["label"].as_str()?.into(),rules:value["rules"].as_str().unwrap_or_default().into()})

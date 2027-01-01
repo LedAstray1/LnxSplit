@@ -3,7 +3,7 @@
 use crate::{safe_to_replace, view, Shared, View, catalog_ui::{CatalogUi,Picker}};
 use gtk::{gdk, gdk_pixbuf, glib, prelude::*};
 use livesplit_core::{Run, Segment, TimeSpan, TimingMethod, run::Editor, settings::Image as RunImage};
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
 use tauri::{AppHandle, Manager, State};
 use futures_channel::oneshot;
 
@@ -181,6 +181,7 @@ thread_local! {
 }
 struct Ui {
     editor: RefCell<Option<Editor>>,
+    variable_drafts: RefCell<VariableDrafts>,
     dialog: gtk::Dialog,
     real: gtk::TreeView,
     game: gtk::TreeView,
@@ -198,6 +199,27 @@ struct Ui {
     remove: gtk::Button,
     toolbar: gtk::Box,
     catalog: Rc<CatalogUi>,
+}
+
+type VariableDrafts = BTreeMap<(String, String), Vec<(String, String)>>;
+
+fn set_run_identity(editor:&mut Editor,drafts:&mut VariableDrafts,game:&str,category:&str){
+    let key=|game:&str,category:&str|(game.trim().to_lowercase(),category.trim().to_lowercase());
+    let previous=key(editor.run().game_name(),editor.run().category_name());
+    let next=key(game,category);
+    let changed=previous!=next;
+    if changed {
+        let values:Vec<_>=editor.run().metadata().speedrun_com_variables()
+            .map(|(name,value)|(name.to_string(),value.to_string())).collect();
+        for (name,_) in &values { editor.remove_speedrun_com_variable(name); }
+        if !values.is_empty(){drafts.insert(previous,values);}
+    }
+    if editor.run().game_name()!=game{editor.set_game_name(game);}
+    if editor.run().category_name()!=category{editor.set_category_name(category);}
+    if !changed{return;}
+    if let Some(values)=drafts.remove(&next) {
+        for (name,value) in values { editor.set_speedrun_com_variable(name,value); }
+    }
 }
 fn label(text: &str) -> gtk::Label {
     let l=gtk::Label::new(Some(text)); l.set_xalign(0.0); l
@@ -733,7 +755,7 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
     let real=tree();let game=tree();
     notebook.append_page(&scrolled(&real),Some(&label("Real Time")));
     notebook.append_page(&scrolled(&game),Some(&label("Game Time")));
-    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),dialog:dialog.clone(),real,game,updating:Cell::new(false),edit_at_end:Cell::new(false),tab_after_edit:Cell::new(None),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,up,down,remove,toolbar,catalog:catalog.clone()});
+    let ui=Rc::new(Ui{editor:RefCell::new(Some(editor)),variable_drafts:RefCell::new(BTreeMap::new()),dialog:dialog.clone(),real,game,updating:Cell::new(false),edit_at_end:Cell::new(false),tab_after_edit:Cell::new(None),selection:RefCell::new(CellSelection::default()),game_name,category,offset,attempts,icon,up,down,remove,toolbar,catalog:catalog.clone()});
     additional_info::add_page(&notebook,&ui);
     // Set up every binding with weak UI references. The response handler
     // retains the editor until the window has been closed or cancelled.
@@ -833,7 +855,11 @@ fn build(parent:&gtk::ApplicationWindow,mut editor:Editor,send:oneshot::Sender<O
         let weak=Rc::downgrade(&ui);widget.connect_changed(move|entry|{
             let Some(ui)=weak.upgrade()else{return;};if ui.updating.get(){return;}
             let mut slot=ui.editor.borrow_mut();let Some(e)=slot.as_mut()else{return;};let s=entry.text();
-            match kind{0=>e.set_game_name(s.as_str()),1=>e.set_category_name(s.as_str()),2=>{let _=e.parse_and_set_offset(s.trim());},_=>{let _=e.parse_and_set_attempt_count(s.trim());}}
+            match kind{
+                0|1=>set_run_identity(e,&mut ui.variable_drafts.borrow_mut(),ui.game_name.text().as_str(),ui.category.text().as_str()),
+                2=>{let _=e.parse_and_set_offset(s.trim());},
+                _=>{let _=e.parse_and_set_attempt_count(s.trim());}
+            }
         });
     }
     connect_button(&above,&ui,|ui|ui.mutate(|e|{e.insert_segment_above();e.active_segment().set_name("New Segment");}));
@@ -968,6 +994,26 @@ mod tests {
         }
         assert_eq!(tab_cell(0,0,0,1,false),(0,1));
         assert_eq!(tab_cell(0,0,0,0,true),(0,0));
+    }
+
+    #[test]
+    fn category_drafts_do_not_inherit_variables_from_another_context(){
+        let mut run=Run::new();
+        run.set_game_name("Portal 2");
+        run.set_category_name("Single Player");
+        run.push_segment(Segment::new("Finish"));
+        let mut editor=Editor::new(run).unwrap();
+        let mut drafts=VariableDrafts::new();
+        editor.set_speedrun_com_variable("No SLA","Yes");
+        set_run_identity(&mut editor,&mut drafts,"Portal 2","Cooperative Game");
+        assert!(editor.run().metadata().speedrun_com_variables().next().is_none());
+        editor.set_speedrun_com_variable("Cooperative Category","All Main Courses");
+        set_run_identity(&mut editor,&mut drafts,"Other Game","Cooperative Game");
+        assert!(editor.run().metadata().speedrun_com_variables().next().is_none());
+        set_run_identity(&mut editor,&mut drafts,"Portal 2","Single Player");
+        let values:Vec<_>=editor.run().metadata().speedrun_com_variables()
+            .map(|(name,value)|(name.to_string(),value.to_string())).collect();
+        assert_eq!(values,vec![("No SLA".to_owned(),"Yes".to_owned())]);
     }
 
     #[test]

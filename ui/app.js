@@ -1,5 +1,5 @@
 import {HOTKEY_ACTIONS,defaultPreferences,eventChord,displayChord,actionForChord,refreshInterval,duplicateBinding} from "./settings-model.js";
-import {titleSchema,titleSettings,titleFont,titleComponent,titleHeight,previewGameIcon} from "./title-model.js";
+import {titleSchema,titleSettings,titleFont,titleComponent,titleHeight,titleNameVariants,fitTitleText,previewGameIcon} from "./title-model.js";
 import {textSchema,textSettings,textFont,textHeight,textComponent} from "./text-model.js";
 import {graphSchema,graphSettings,graphHeight,graphState,graphRequest} from "./graph-model.js";
 import {renderGraph} from "./graph-renderer.js";
@@ -97,6 +97,10 @@ function applyVisibility(){
      m.labelObserver=new ResizeObserver(()=>fitSumOfBestLabel(label));
      m.labelObserver.observe(label);
    }
+   for(const m of mounted)if(m.kind==="title"&&typeof ResizeObserver!=="undefined"){
+     m.labelObserver=new ResizeObserver(()=>refitTitle(m));
+     for(const line of m.el.querySelectorAll(".lc-game,.lc-category"))m.labelObserver.observe(line);
+   }
  }
  // Slider/color changes update existing timer elements in place. The split
  // list keeps its DOM and scrolling when only component settings change.
@@ -189,12 +193,20 @@ function applyVisibility(){
      el.style.setProperty("--title-font-family",font.family);el.style.setProperty("--title-font-style",font.style);
      el.style.setProperty("--title-font-weight",font.weight);el.style.setProperty("--title-font-size",px(font.size));
      el.style.height=px(titleHeight(c,settings,view));
+     refitTitle(m);
    }
  });
 }
-function refitSumLabels(){for(const m of mounted){if(m.kind==="sum")fitSumOfBestLabel(m.el.querySelector(".lc-sum-label"));else if(m.kind==="worldRecord")refitWorldRecord(m);}}
-window.addEventListener("resize",refitSumLabels);
-document.fonts?.ready.then(refitSumLabels);
+function refitLayoutLabels(){
+ for(const m of mounted){
+   if(m.kind==="sum")fitSumOfBestLabel(m.el.querySelector(".lc-sum-label"));
+   else if(m.kind==="worldRecord")refitWorldRecord(m);
+   else if(m.kind==="title")refitTitle(m);
+ }
+}
+window.addEventListener("resize",refitLayoutLabels);
+document.fonts?.ready.then(refitLayoutLabels);
+document.fonts?.addEventListener("loadingdone",refitLayoutLabels);
 function syncMouse(){
  if(!native)return;
  if(!settings.ignoreMouse)mouseUnsupported=false;
@@ -620,17 +632,44 @@ function gameIcon(v){
  if(!gameIconPending){gameIconPending=true;invoke("game_icon",{id}).then(data=>{if(gameIconKey===key)gameIconData=data;}).catch(()=>{});}
  return gameIconData;
 }
+function refitTitle(m){
+ if(!m.titleChoices)return;
+ const lines=m.el.querySelectorAll(".lc-game,.lc-category"),range=document.createRange();
+ lines.forEach((line,index)=>{
+   if(line.hidden)return;
+   const text=fitTitleText(m.titleChoices[index],candidate=>{
+     if(line.textContent!==candidate)line.textContent=candidate;
+     range.selectNodeContents(line);
+     return range.getBoundingClientRect().width<=line.getBoundingClientRect().width;
+   });
+   if(line.textContent!==text)line.textContent=text;
+ });
+}
 function renderTitle(m,v){
- const c=m.settings,el=m.el,result=titleComponent(v,c),q=selector=>el.querySelector(selector);
+ const c=m.settings,el=m.el;
+ const scope=c.showCategory&&c.showVariables&&Object.keys(v.metadata?.variables??{}).length?
+  worldRecords.lookupCategoryVariables(v.game,v.category):null;
+ const result=titleComponent(v,c,scope),q=selector=>el.querySelector(selector);
  const first=q(".lc-game"),second=q(".lc-category"),counts=q(".lc-attempts"),icon=q(".lc-title-icon");
- first.textContent=result.first;first.hidden=!result.first;second.textContent=result.second;second.hidden=!result.second;
- counts.textContent=result.counts;counts.hidden=!result.counts;
+ const key=JSON.stringify([v.game,result.first,result.second,c.singleLine,c.showGame,c.showCategory]);
+ const changedTitle=m.titleKey!==key;
+ if(changedTitle){
+   m.titleKey=key;
+   m.titleChoices=titleNameVariants(v,c,scope);
+   first.hidden=!result.first;second.hidden=!result.second;
+   first.setAttribute("aria-label",result.first);second.setAttribute("aria-label",result.second);
+ }
+ const changedCounts=counts.textContent!==result.counts;
+ if(changedCounts){counts.textContent=result.counts;counts.hidden=!result.counts;}
  q(".lc-title-lines").dataset.counts=result.counts;
+ const changedAlignment=el.dataset.alignment!==result.alignment;
  el.dataset.alignment=result.alignment;
  const url=result.icon?gameIcon(v):null;
- icon.hidden=!url;
- if(url&&icon.getAttribute("src")!==url){icon.src=url;icon.onerror=()=>{icon.hidden=true;};}
- const h=px(titleHeight(c,settings,v)),changed=el.style.height!==h;el.style.height=h;
+ const hideIcon=!url,changedIcon=icon.hidden!==hideIcon;
+ icon.hidden=hideIcon;
+ if(url&&icon.getAttribute("src")!==url){icon.src=url;icon.onerror=()=>{icon.hidden=true;refitTitle(m);};}
+ const h=px(titleHeight(c,settings,v,scope)),changed=el.style.height!==h;el.style.height=h;
+ if(changedTitle||changedCounts||changedAlignment||changedIcon)refitTitle(m);
  return changed;
 }
 function setClock(clock,time,fmt,digits,colorValue,phase){

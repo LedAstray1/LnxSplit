@@ -73,7 +73,13 @@ export class PreviewEngine {
     else if(name==="RealTime"||name==="GameTime"){this.method=name;}
     return this.state();
   }
-  edit(game,category,names){if(this.phase!=="NotRunning")throw Error("Reset the current attempt first.");if(names.length!==this.rows.length||names.some(n=>!n.trim()))throw Error("Invalid split names.");this.game=game;this.category=category;this.rows.forEach((r,i)=>r.name=names[i]);return this.state();}
+  edit(game,category,names){
+    if(this.phase!=="NotRunning")throw Error("Reset the current attempt first.");
+    if(names.length!==this.rows.length||names.some(n=>!n.trim()))throw Error("Invalid split names.");
+    const normalized=value=>value.trim().toLowerCase();
+    if(normalized(game)!==normalized(this.game)||normalized(category)!==normalized(this.category))this.metadata={...this.metadata,variables:{}};
+    this.game=game;this.category=category;this.rows.forEach((r,i)=>r.name=names[i]);return this.state();
+  }
 }
 export function timeParts(t) { if(t==null||!Number.isFinite(t))return ["—",""];const sign=t<0?"−":"";const n=Math.floor(Math.abs(t)*100+1e-6),s=Math.floor(n/100),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return [sign+(h?h+":"+String(m).padStart(2,"0"):m)+":"+String(s%60).padStart(2,"0"),"."+String(n%100).padStart(2,"0")]; }
 export function formatTime(t, decimals=true){const [a,b]=timeParts(t);return a+(decimals?b:"");}

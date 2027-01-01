@@ -50,16 +50,21 @@ export function recordFromLeaderboard(board,ruleset,requestedTiming){
  if(typeof seconds!=="number"||!Number.isFinite(seconds)||seconds<=0)return null;
  return {seconds,milliseconds:ruleset?.["show-milliseconds"]===true,authors:recordAuthors(board,entry.run)};
 }
-export async function fetchWorldRecord(query,get){
+async function findCategory(gameName,categoryName,get){
  // Exact names (or IDs) only; returning a record for a similar game is worse
  // than returning no record. Search by name first, as in the splits editor.
- const games=asList(await get("games",{name:query.game,max:"100"}));
- const gameMatch=named(games,query.game,g=>g.names?.international)||games.find(g=>id(g.id)&&(norm(g.abbreviation)===norm(query.game)||norm(g.names?.japanese)===norm(query.game)));
- if(!gameMatch)return null;
- const gid=gameMatch.id;
- const cats=asList(await get("games/"+gid+"/categories",{max:"200"}));
- const category=named(cats.filter(c=>c.type==="per-game"),query.category);
- if(!category)return null;
+ const games=asList(await get("games",{name:gameName,max:"100"}));
+ const game=named(games,gameName,g=>g.names?.international)||games.find(g=>id(g.id)&&(norm(g.abbreviation)===norm(gameName)||norm(g.names?.japanese)===norm(gameName)));
+ if(!game)return null;
+ const categories=asList(await get("games/"+game.id+"/categories",{max:"200"}));
+ const category=named(categories.filter(c=>c.type==="per-game"),categoryName);
+ return category?{game,category}:null;
+}
+
+export async function fetchWorldRecord(query,get){
+ const match=await findCategory(query.game,query.category,get);
+ if(!match)return null;
+ const {game:gameMatch,category}=match,gid=gameMatch.id;
  const embeds=[query.platform?"platforms":"",query.region?"regions":""].filter(Boolean).join(",");
  const game=embeds?await get("games/"+gid,{embed:embeds}):gameMatch;
  const variables=Object.keys(query.variables).length&&(query.filterVariables||query.filterSubcategories)?await get("categories/"+category.id+"/variables",{max:"200"}):[];
@@ -72,7 +77,7 @@ export async function fetchWorldRecord(query,get){
 // never trigger HTTP. Each key keeps its own result so a late response for
 // any previous run/filter cannot replace the current record.
 export function createWorldRecordCache(get,{now=Date.now,delay=250}={}){
- const records=new Map(),requests=new Map();
+ const records=new Map(),requests=new Map(),categoryVariables=new Map();
  const trim=map=>{while(map.size>64)map.delete(map.keys().next().value);};
  function cachedGet(path,params){
   const key=JSON.stringify([path,params]),old=requests.get(key);
@@ -82,6 +87,21 @@ export function createWorldRecordCache(get,{now=Date.now,delay=250}={}){
   requests.set(key,item);trim(requests);return item.promise;
  }
  return {
+  lookupCategoryVariables(game,category){
+   if(!game?.trim()||!category?.trim())return null;
+   const key=JSON.stringify([norm(game),norm(category)]),old=categoryVariables.get(key);
+   if(old&&old.until>now())return old.scope;
+   const item={until:Infinity,scope:old?.scope??null};
+   categoryVariables.set(key,item);trim(categoryVariables);
+   const load=async()=>{
+    const match=await findCategory(game.trim(),category.trim(),cachedGet);
+    if(!match)return null;
+    const categoryId=match.category.id;
+    return {categoryId,variables:asList(await cachedGet("categories/"+categoryId+"/variables",{max:"200"}))};
+   };
+   load().then(scope=>{item.scope=scope;item.until=now()+3600000;},()=>{item.until=now()+60000;});
+   return item.scope;
+  },
   lookup(query){
    if(!query)return null;
    const key=JSON.stringify(query),old=records.get(key);

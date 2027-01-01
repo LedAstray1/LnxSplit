@@ -103,7 +103,10 @@ pub(super) fn add_page(notebook: &gtk::Notebook, ui: &Rc<Ui>) {
     });
     let weak = Rc::downgrade(&info);
     ui.catalog.connect_context_changed(move || {
-        if let Some(info) = weak.upgrade() { info.refresh(); }
+        let weak = weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(info) = weak.upgrade() { info.refresh(); }
+        });
     });
     let page_index = notebook.append_page(&form, Some(&label("Additional Info")));
     notebook.connect_switch_page(move |_, _, index| {
@@ -163,7 +166,7 @@ impl Info {
         if let Some(choices) = choices {
             let category_id = category.as_ref().map(|category| category.id.as_str());
             let variables = choices.variables.iter()
-                .filter(|variable| variable.category.as_deref().is_none_or(|id| Some(id) == category_id));
+                .filter(|variable| variable.applies_to(category_id));
             for (row, variable) in variables.enumerate() {
                 let saved = metadata.speedrun_com_variables()
                     .find(|(name, _)| *name == variable.name.as_str()).map_or("", |(_, value)| value);
@@ -177,9 +180,9 @@ impl Info {
 
     fn add_variable(self: &Rc<Self>, variable: &RunVariable, row: i32, saved: &str) {
         let picker = ChoicePicker::new(false);
-        let mut values: Vec<_> = variable.values.iter().map(|value| value.label.clone()).collect();
-        if !saved.is_empty() && !values.iter().any(|value| value == saved) { values.push(saved.to_owned()); }
-        picker.set_choices(values, saved);
+        let selected = variable.values.iter().find(|value| value.label.as_str() == saved)
+            .map_or("", |value| value.label.as_str());
+        picker.set_choices(variable.values.iter().map(|value| value.label.clone()), selected);
         let caption = label(&variable.name);
         caption.set_line_wrap(true);
         caption.set_max_width_chars(22);
@@ -214,8 +217,7 @@ impl Info {
         if let (Some(game), Some(editor)) = (game, editor.as_ref()) {
             let category_id = category.map(|category| category.id.as_str());
             for (name, selected) in editor.run().metadata().speedrun_com_variables() {
-                let value = game.variables.iter().find(|variable| variable.name == name &&
-                    variable.category.as_deref().is_none_or(|id| Some(id) == category_id))
+                let value = game.variables.iter().find(|variable| variable.name == name && variable.applies_to(category_id))
                     .and_then(|variable| variable.values.iter().find(|value| value.label.as_str() == selected.as_str()));
                 if let Some(value) = value.filter(|value| !value.rules.trim().is_empty()) {
                     rules.push(value.rules.trim());

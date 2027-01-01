@@ -170,6 +170,7 @@ dialog{width:min(440px,calc(100% - 16px));max-height:calc(100% - 16px);margin:au
 .lc-title-lines{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start}
 .lc-title-lines .lc-game{grid-column:2;grid-row:1;min-width:0}
 .lc-title-lines .lc-category{grid-column:1/-1;grid-row:2;min-width:0}
+.lc-title-lines .layout-text-clip{text-overflow:clip}
 .lc-title[data-alignment=center] .lc-title-lines:not([data-counts=""])::before{content:attr(data-counts);grid-column:1;grid-row:1;visibility:hidden;padding-right:calc(6 * var(--layout-px,1px));font-family:var(--title-font-family);font-style:var(--title-font-style);font-weight:var(--title-font-weight);font-size:calc(var(--title-font-size)*.8);font-variant-numeric:tabular-nums;white-space:nowrap}
 .lc-title[data-alignment=left] .lc-title-lines{text-align:left}
 .lc-title[data-alignment=center] .lc-title-lines{text-align:center}
